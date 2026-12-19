@@ -489,3 +489,11 @@ grant execute on function public.mark_payment_failed(text) to service_role;
 
 -- Done. Next: run supabase/seed.sql for the starter catalogue (optional),
 -- create your Auth admin user, and allowlist it (see header comment).
+
+-- Table privileges (RLS policies above still control row access).
+grant select on public.products, public.product_variants, public.store_settings to anon, authenticated;
+grant insert, update, delete on public.products, public.product_variants to authenticated;
+grant insert, update on public.store_settings to authenticated;
+grant select, update on public.orders to authenticated;
+grant select on public.order_items to authenticated;
+grant select on public.admin_users to authenticated;

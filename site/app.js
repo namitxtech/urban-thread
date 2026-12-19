@@ -31,12 +31,19 @@ let adminProducts = [];
 let adminOrders = [];
 let editId = null;
 let lastOrder = null;
+let recoveryToken = null;
 
 function load(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } }
 function loadSession() { try { return JSON.parse(sessionStorage.getItem('ut-admin-session')); } catch { return null; } }
 function saveBag() { localStorage.setItem('ut-bag', JSON.stringify(bag)); $('count').textContent = bag.reduce((s, i) => s + i.quantity, 0); }
 
 async function init() {
+  const hash = new URLSearchParams(location.hash.slice(1));
+  if (hash.get('access_token') && ['recovery','invite','signup'].includes(hash.get('type'))) {
+    recoveryToken = hash.get('access_token');
+    page = 'admin';
+    history.replaceState(null, '', location.pathname);
+  }
   try {
     const r = await fetch('/api/config');
     if (r.ok) config = await r.json();
@@ -303,6 +310,14 @@ function renderAdmin() {
     $('app').innerHTML = '<h1>Admin</h1><div class="notice">Admin is unavailable until the store is connected (SUPABASE_URL / SUPABASE_ANON_KEY).</div>';
     return;
   }
+  if (recoveryToken) {
+    $('app').innerHTML = `<h1>Set admin password</h1>
+    <form onsubmit="setAdminPassword(event)">
+      <label>New password<input id="new-password" type="password" required minlength="8" autocomplete="new-password"></label>
+      <button>Set password</button>
+    </form>`;
+    return;
+  }
   if (!session) {
     $('app').innerHTML = `<h1>Admin login</h1>
     <form onsubmit="adminLogin(event)">
@@ -486,3 +501,13 @@ async function setOrderStatus(id, status) {
 }
 
 init().then(() => { if (session) loadAdmin(); });
+
+async function setAdminPassword(e) {
+  e.preventDefault();
+  try {
+    await sbSend('PUT', '/auth/v1/user', { password: $('new-password').value }, recoveryToken);
+    recoveryToken = null;
+    toast('Password set — now log in');
+    renderAdmin();
+  } catch (ex) { toast(ex.message); }
+}
