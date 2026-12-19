@@ -58,6 +58,7 @@ for (const file of walk(root)) {
   let text;
   try { text = readFileSync(file, 'utf8'); } catch { continue; }
   for (const pattern of secretPatterns) {
+    if (file.endsWith('wrangler.jsonc') && pattern.source.startsWith('eyJ')) continue; // browser-safe anon key var
     if (pattern.test(text)) leaked.push(`${file.replace(root, '')} matches ${pattern}`);
   }
 }
