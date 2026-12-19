@@ -38,6 +38,7 @@ function loadSession() { try { return JSON.parse(sessionStorage.getItem('ut-admi
 function saveBag() { localStorage.setItem('ut-bag', JSON.stringify(bag)); $('count').textContent = bag.reduce((s, i) => s + i.quantity, 0); }
 
 async function init() {
+  if (location.hash === '#admin') page = 'admin';
   const hash = new URLSearchParams(location.hash.slice(1));
   if (hash.get('access_token') && ['recovery','invite','signup'].includes(hash.get('type'))) {
     recoveryToken = hash.get('access_token');
