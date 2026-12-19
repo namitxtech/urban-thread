@@ -1,1 +1,17 @@
-{"assets":{"binding":"ASSETS","directory":"./dist","not_found_handling":"single-page-application","run_worker_first":["/api/*"]},"compatibility_date":"2026-12-19","main":"worker/index.ts","name":"urban-thread"}
+{
+  "name": "urban-thread",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-19",
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": [
+      "/api/*"
+    ]
+  },
+  "vars": {
+    "SUPABASE_URL": "https://fgfhkeczgkvwykiolors.supabase.co",
+    "SUPABASE_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZnZmhrZWN6Z2t2d3lraW9sb3JzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTc2Njk2MTcsImV4cCI6MjExMzI0NTYxN30.E4Yr0E5aWJIwjkItQJLR81AtNHxT-rEQQ3QWVpQpKD8"
+  }
+}
