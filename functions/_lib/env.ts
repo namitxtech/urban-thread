@@ -1,8 +1,10 @@
-/** Server-only environment (Cloudflare Pages → Settings → Environment
- *  variables). None of these may ever be prefixed with VITE_ or shipped to
- *  the browser. */
+/** Server-only environment (Cloudflare → Settings → Variables and Secrets).
+ *  SUPABASE_ANON_KEY is browser-safe (RLS controls it); every other value
+ *  here is server-only and must never ship to the browser. */
 export interface Env {
   SUPABASE_URL: string;
+  /** Browser-safe anon key, served to the storefront via GET /api/config. */
+  SUPABASE_ANON_KEY: string;
   SUPABASE_SERVICE_ROLE_KEY: string;
   RAZORPAY_KEY_ID: string;
   RAZORPAY_KEY_SECRET: string;
@@ -33,7 +35,7 @@ export function fail(message: string, status = 400): Response {
 
 export function requireEnv(env: Env, keys: (keyof Env)[]): string | null {
   for (const key of keys) {
-    if (!env[key]) return `Server is missing ${key}. Set it in Cloudflare Pages environment variables.`;
+    if (!env[key]) return `Server is missing ${key}. Set it in Cloudflare environment variables.`;
   }
   return null;
 }

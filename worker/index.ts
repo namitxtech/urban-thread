@@ -1,4 +1,4 @@
-import type { Env } from '../functions/_lib/env';
+import { json, type Env } from '../functions/_lib/env';
 import { onRequestPost as orders } from '../functions/api/orders';
 import { onRequestPost as razorpayCreate } from '../functions/api/razorpay/create-order';
 import { onRequestPost as razorpayVerify } from '../functions/api/razorpay/verify';
@@ -18,6 +18,11 @@ const routes: Record<string, typeof orders> = {
 export default {
   async fetch(request: Request, env: WorkerEnv, ctx: { waitUntil: (p: Promise<unknown>) => void }): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === '/api/config') {
+      if (request.method !== 'GET') return json({ error: 'Method not allowed' }, 405);
+      // Anon key is browser-safe by design; RLS controls what it can do.
+      return json({ supabaseUrl: env.SUPABASE_URL || '', supabaseAnonKey: env.SUPABASE_ANON_KEY || '' });
+    }
     const handler = routes[url.pathname];
     if (handler) {
       if (request.method !== 'POST') {

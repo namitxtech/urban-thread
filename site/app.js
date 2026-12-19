@@ -1,0 +1,488 @@
+'use strict';
+/* Urban Threads storefront.
+   Live data comes from Supabase REST using the browser-safe anon key served
+   by GET /api/config. Orders go through POST /api/orders (server re-prices
+   and decrements stock). If live data is unavailable we show the bundled
+   sample catalogue for preview only and disable ordering. */
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const money = (paise) => '₹' + (Number(paise || 0) / 100).toLocaleString('en-IN', { maximumFractionDigits: Number(paise) % 100 ? 2 : 0 });
+
+const SAMPLE = [
+  ['Ivory Zip Hoodie', 'Hoodies', 149900], ['Mono Raglan', 'Long sleeves', 99900],
+  ['Sky Zip Hoodie', 'Hoodies', 149900], ['Burgundy Zip Hoodie', 'Hoodies', 149900],
+  ['Washed Black Hoodie', 'Hoodies', 149900], ['Onyx Long Sleeve', 'Long sleeves', 99900],
+  ['Ivory Long Sleeve', 'Long sleeves', 99900], ['Crimson Raglan', 'Long sleeves', 99900],
+].map(([name, category, pricePaise], i) => ({
+  id: 'sample-' + (i + 1), name, category, pricePaise, compareAtPaise: null,
+  description: 'Sample listing — verify supplier details.', badge: '',
+  image: 'https://fgfhkeczgkvwykiolors.supabase.co/storage/v1/object/public/product-images/look-' + (i + 1) + '.webp', isActive: true,
+  variants: ['S', 'M', 'L', 'XL'].map((size) => ({ id: 'sample-' + (i + 1) + '-' + size, size, stock: 10 })),
+}));
+
+let config = null;          // { supabaseUrl, supabaseAnonKey }
+let products = SAMPLE;
+let settings = null;
+let live = false;
+let page = 'shop';
+let bag = load('ut-bag', []); // [{variantId, productId, size, quantity}]
+let session = loadSession();
+let adminProducts = [];
+let adminOrders = [];
+let editId = null;
+let lastOrder = null;
+
+function load(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } }
+function loadSession() { try { return JSON.parse(sessionStorage.getItem('ut-admin-session')); } catch { return null; } }
+function saveBag() { localStorage.setItem('ut-bag', JSON.stringify(bag)); $('count').textContent = bag.reduce((s, i) => s + i.quantity, 0); }
+
+async function init() {
+  try {
+    const r = await fetch('/api/config');
+    if (r.ok) config = await r.json();
+  } catch { /* preview / static hosting without the worker */ }
+  if (config && config.supabaseUrl && config.supabaseAnonKey) {
+    try {
+      const [prods, sets] = await Promise.all([
+        sbGet('/rest/v1/products?select=*,product_variants(*)&is_active=eq.true&order=sort_order.asc'),
+        sbGet('/rest/v1/store_settings?select=*&id=eq.1'),
+      ]);
+      if (Array.isArray(prods) && prods.length) {
+        products = prods.map(normalize);
+        settings = Array.isArray(sets) ? sets[0] : null;
+        live = true;
+      }
+    } catch { /* fall through to sample catalogue */ }
+  }
+  // Drop bag lines that no longer exist in the catalogue being shown.
+  bag = bag.filter((i) => findVariant(i.variantId));
+  saveBag();
+  render();
+}
+
+function sbHeaders(jwt) {
+  return {
+    apikey: config.supabaseAnonKey,
+    Authorization: 'Bearer ' + (jwt || config.supabaseAnonKey),
+    'Content-Type': 'application/json',
+  };
+}
+async function sbGet(path, jwt) {
+  const r = await fetch(config.supabaseUrl + path, { headers: sbHeaders(jwt) });
+  if (!r.ok) throw new Error('Supabase request failed (' + r.status + ')');
+  return r.json();
+}
+async function sbSend(method, path, body, jwt, extraHeaders) {
+  const r = await fetch(config.supabaseUrl + path, {
+    method,
+    headers: { ...sbHeaders(jwt), Prefer: 'return=representation', ...(extraHeaders || {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await r.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { /* keep null */ }
+  if (!r.ok) throw new Error((data && (data.message || data.hint || data.error)) || ('Request failed (' + r.status + ')'));
+  return data;
+}
+
+function normalize(p, i) {
+  const variants = (p.product_variants || [])
+    .map((v) => ({ id: v.id, size: v.size, stock: v.stock }))
+    .sort((a, b) => 'XS S M L XL XXL'.split(' ').indexOf(a.size) - 'XS S M L XL XXL'.split(' ').indexOf(b.size));
+  return {
+    id: p.id, slug: p.slug, name: p.name, category: p.category || 'Collection',
+    description: p.description || '', pricePaise: p.price_paise,
+    compareAtPaise: p.compare_at_paise, badge: p.badge || '',
+    image: p.image_url || (p.images && p.images[0]) || ('https://fgfhkeczgkvwykiolors.supabase.co/storage/v1/object/public/product-images/look-' + (((p.sort_order || i + 1) - 1) % 8 + 1) + '.webp'),
+    isActive: p.is_active, sortOrder: p.sort_order || 0, variants,
+  };
+}
+function findVariant(variantId) {
+  for (const p of products) {
+    const v = p.variants.find((x) => x.id === variantId);
+    if (v) return { product: p, variant: v };
+  }
+  return null;
+}
+
+function show(p) { page = p; render(); window.scrollTo(0, 0); }
+function render() {
+  $('count').textContent = bag.reduce((s, i) => s + i.quantity, 0);
+  if (page === 'shop') renderShop();
+  else if (page === 'cart') renderBag();
+  else renderAdmin();
+}
+
+let toastTimer;
+function toast(msg) {
+  let t = $('toast');
+  if (!t) { t = document.createElement('div'); t.id = 'toast'; t.className = 'toast'; t.setAttribute('role', 'status'); document.body.append(t); }
+  t.textContent = msg; t.classList.remove('hidden');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add('hidden'), 2400);
+}
+
+/* ── Shop ─────────────────────────────────────────────────────────────── */
+function renderShop() {
+  const looks = [1, 2, 3, 4, 5, 6, 7, 8];
+  const ticker = settings && settings.ticker_text && !/VOID/i.test(settings.ticker_text)
+    ? settings.ticker_text
+    : 'NEW COLLECTION / EVERYDAY ESSENTIALS / CASH ON DELIVERY / DISCOVER YOUR STYLE /';
+  $('app').innerHTML = `
+  <div class="hero">
+    <div class="motion-stage" aria-hidden="true">${looks.map((n, i) => `<img src="https://fgfhkeczgkvwykiolors.supabase.co/storage/v1/object/public/product-images/look-${n}.webp" alt="" style="--i:${i}">`).join('')}</div>
+    <div class="hero-copy"><small>THE COLLECTION / 001</small><h1>The <em>catalogue.</em></h1>
+    <p>Everyday essentials. Considered silhouettes. Discover your next favourite fit.</p>
+    <button onclick="document.getElementById('drop').scrollIntoView({behavior:'smooth'})">Explore the drop ↗</button></div>
+  </div>
+  <div class="ticker"><span>${esc(ticker)} ${esc(ticker)}</span></div>
+  <div class="motion-strip" aria-hidden="true"><div class="motion-track">${[...looks, ...looks].map((n) => `<img src="https://fgfhkeczgkvwykiolors.supabase.co/storage/v1/object/public/product-images/look-${n}.webp" alt="">`).join('')}</div></div>
+  ${live ? '' : '<div class="notice">Preview catalogue — live products could not be loaded right now, so ordering is paused. Please check back shortly.</div>'}
+  <div class="section-head" id="drop"><h2>Shop all</h2><small>EXPLORE THE COLLECTION</small></div>
+  <div class="toolbar"><input id="search" placeholder="Search the catalogue" oninput="catalog()">
+  <select id="filter" onchange="catalog()"><option value="">All collections</option>${[...new Set(products.map((p) => p.category))].map((c) => `<option>${esc(c)}</option>`).join('')}</select></div>
+  <div class="grid" id="catalog"></div>`;
+  catalog();
+}
+
+function catalog() {
+  const q = $('search').value.toLowerCase(), f = $('filter').value;
+  $('catalog').innerHTML = products
+    .filter((p) => (p.name + ' ' + p.description).toLowerCase().includes(q) && (!f || p.category === f))
+    .map((p) => {
+      const anyStock = p.variants.some((v) => v.stock > 0);
+      return `<article class="product">
+      <img src="${esc(p.image)}" alt="${esc(p.name)}" loading="lazy">
+      <small>${esc(p.category)}${p.badge ? ' · ' + esc(p.badge) : ''}</small>
+      <h3>${esc(p.name)}</h3>
+      <strong>${money(p.pricePaise)}</strong>${p.compareAtPaise ? `<span class="compare">${money(p.compareAtPaise)}</span>` : ''}
+      <p class="muted">${esc(p.description)}</p>
+      <div class="sizeqty">
+        <select id="size-${esc(p.id)}" aria-label="Size for ${esc(p.name)}">
+          ${p.variants.map((v) => `<option value="${esc(v.id)}" ${v.stock <= 0 ? 'disabled' : ''}>${esc(v.size)}${v.stock <= 0 ? ' — sold out' : v.stock <= 5 ? ' — only ' + v.stock + ' left' : ''}</option>`).join('')}
+        </select>
+        <input class="qty" id="qty-${esc(p.id)}" type="number" min="1" max="20" value="1" aria-label="Quantity">
+        <button ${anyStock ? '' : 'disabled'} onclick="addToBag('${esc(p.id)}')">${anyStock ? 'Add to bag' : 'Sold out'}</button>
+      </div></article>`;
+    }).join('') || 'No products found.';
+}
+
+function addToBag(productId) {
+  const variantId = $('size-' + productId).value;
+  const qty = Math.max(1, Math.min(20, Number($('qty-' + productId).value) || 1));
+  const found = findVariant(variantId);
+  if (!found) return;
+  const line = bag.find((i) => i.variantId === variantId);
+  const next = (line ? line.quantity : 0) + qty;
+  if (next > found.variant.stock) { toast('Only ' + found.variant.stock + ' left in size ' + found.variant.size); return; }
+  if (line) line.quantity = next;
+  else bag.push({ variantId, productId, size: found.variant.size, quantity: qty });
+  saveBag();
+  toast('Added to your bag ✳');
+}
+
+/* ── Bag + COD checkout ───────────────────────────────────────────────── */
+function bagLines() {
+  return bag.map((i) => ({ ...i, ...findVariant(i.variantId) })).filter((i) => i.product);
+}
+function totals(promoCode) {
+  const subtotal = bagLines().reduce((s, i) => s + i.product.pricePaise * i.quantity, 0);
+  let discount = 0;
+  if (settings && promoCode && promoCode.trim().toUpperCase() === String(settings.promo_code || '').toUpperCase()) {
+    discount = Math.round(subtotal * (settings.promo_percent || 0) / 100);
+  }
+  const threshold = settings ? settings.free_shipping_threshold_paise : 199900;
+  const fee = settings ? settings.shipping_fee_paise : 9900;
+  const shipping = subtotal === 0 || subtotal - discount >= threshold ? 0 : fee;
+  return { subtotal, discount, shipping, total: subtotal - discount + shipping };
+}
+
+function renderBag() {
+  if (lastOrder) {
+    $('app').innerHTML = `<div class="success"><h2>Order placed ✳</h2>
+      <p>Your order number is <strong>${esc(lastOrder.order_number)}</strong>.</p>
+      <p>Total to pay on delivery: <strong>${money(lastOrder.total_paise)}</strong></p>
+      <p class="muted">Keep your phone handy — we may call to confirm before dispatch.</p>
+      <button onclick="lastOrder=null;show('shop')">Continue shopping</button></div>`;
+    return;
+  }
+  const lines = bagLines();
+  const t = totals($('promo') ? $('promo').value : '');
+  $('app').innerHTML = `<h1>Your bag</h1>
+  ${lines.map((i) => `<div class="bag-line"><img src="${esc(i.product.image)}" alt="">
+    <div class="grow"><strong>${esc(i.product.name)}</strong><div class="muted">Size ${esc(i.variant.size)} · ${money(i.product.pricePaise)} each</div></div>
+    <button class="secondary qtybtn" onclick="changeQty('${esc(i.variantId)}',-1)">−</button>
+    <span>${i.quantity}</span>
+    <button class="secondary qtybtn" onclick="changeQty('${esc(i.variantId)}',1)">+</button>
+    <strong>${money(i.product.pricePaise * i.quantity)}</strong>
+    <button class="secondary" onclick="removeLine('${esc(i.variantId)}')">Remove</button></div>`).join('') || '<p>Your bag is empty.</p>'}
+  ${lines.length ? `
+  <div class="totals">
+    <div><span>Subtotal</span><span>${money(t.subtotal)}</span></div>
+    ${t.discount ? `<div><span>Promo discount</span><span>−${money(t.discount)}</span></div>` : ''}
+    <div><span>Shipping</span><span>${t.shipping ? money(t.shipping) : 'Free'}</span></div>
+    <div class="grand"><span>Pay on delivery</span><span>${money(t.total)}</span></div>
+    <p class="muted">Final total is confirmed by the store when you place the order.</p>
+  </div>
+  <form id="checkout" onsubmit="checkout(event)">
+    <h2 style="margin-top:0">Cash on delivery</h2>
+    <label>Full name<input name="name" required maxlength="120" autocomplete="name"></label>
+    <label>Mobile number (10-digit)<input name="phone" required inputmode="numeric" autocomplete="tel" placeholder="98765 43210"></label>
+    <label>Email (optional)<input name="email" type="email" autocomplete="email"></label>
+    <label>Delivery address<textarea name="address" required maxlength="300" autocomplete="street-address"></textarea></label>
+    <label>City<input name="city" required maxlength="80" autocomplete="address-level2"></label>
+    <label>State<input name="state" maxlength="80" autocomplete="address-level1"></label>
+    <label>PIN code (6-digit)<input name="pincode" required inputmode="numeric" maxlength="6" autocomplete="postal-code"></label>
+    <label>Promo code (optional)<input id="promo" name="promo" oninput="renderBagKeepForm()"></label>
+    <p class="error hidden" id="checkout-error"></p>
+    <button id="place-order" ${live ? '' : 'disabled'}>${live ? 'Place COD order' : 'Ordering paused — preview catalogue'}</button>
+  </form>` : ''}`;
+}
+// Re-render totals when promo changes without wiping typed form fields.
+function renderBagKeepForm() {
+  const form = $('checkout');
+  const values = form ? Object.fromEntries(new FormData(form)) : {};
+  renderBag();
+  const next = $('checkout');
+  if (next) for (const [k, v] of Object.entries(values)) if (next.elements[k]) next.elements[k].value = v;
+  const promo = $('promo');
+  if (promo) { promo.focus(); promo.setSelectionRange(promo.value.length, promo.value.length); }
+}
+function changeQty(variantId, delta) {
+  const line = bag.find((i) => i.variantId === variantId);
+  const found = findVariant(variantId);
+  if (!line || !found) return;
+  line.quantity += delta;
+  if (line.quantity > found.variant.stock) { line.quantity = found.variant.stock; toast('Only ' + found.variant.stock + ' left in that size'); }
+  if (line.quantity < 1) bag = bag.filter((i) => i.variantId !== variantId);
+  saveBag(); renderBag();
+}
+function removeLine(variantId) { bag = bag.filter((i) => i.variantId !== variantId); saveBag(); renderBag(); }
+
+async function checkout(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const phone = String(f.get('phone')).replace(/\D/g, '').slice(-10);
+  const pincode = String(f.get('pincode')).trim();
+  const err = $('checkout-error');
+  const fail = (msg) => { err.textContent = msg; err.classList.remove('hidden'); };
+  if (!/^[6-9]\d{9}$/.test(phone)) return fail('Enter a valid 10-digit Indian mobile number.');
+  if (!/^\d{6}$/.test(pincode)) return fail('Enter a valid 6-digit PIN code.');
+  const btn = $('place-order');
+  btn.disabled = true; btn.textContent = 'Placing order…';
+  try {
+    const r = await fetch('/api/orders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        payment_method: 'cod',
+        promo_code: String(f.get('promo') || '').trim(),
+        customer: {
+          name: String(f.get('name')).trim(), phone,
+          email: String(f.get('email') || '').trim(),
+          address_line: String(f.get('address')).trim(),
+          city: String(f.get('city')).trim(), state: String(f.get('state') || '').trim(),
+          pincode,
+        },
+        items: bag.map((i) => ({ variant_id: i.variantId, quantity: i.quantity })),
+      }),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || 'Could not place your order. Please try again.');
+    lastOrder = data;
+    bag = []; saveBag();
+    renderBag(); window.scrollTo(0, 0);
+  } catch (ex) {
+    fail(ex.message);
+    btn.disabled = false; btn.textContent = 'Place COD order';
+  }
+}
+
+/* ── Admin (Supabase Auth + RLS) ──────────────────────────────────────── */
+function renderAdmin() {
+  if (!config || !config.supabaseUrl || !config.supabaseAnonKey) {
+    $('app').innerHTML = '<h1>Admin</h1><div class="notice">Admin is unavailable until the store is connected (SUPABASE_URL / SUPABASE_ANON_KEY).</div>';
+    return;
+  }
+  if (!session) {
+    $('app').innerHTML = `<h1>Admin login</h1>
+    <form onsubmit="adminLogin(event)">
+      <label>Email<input name="email" type="email" required autocomplete="username"></label>
+      <label>Password<input name="password" type="password" required autocomplete="current-password"></label>
+      <p class="error hidden" id="login-error"></p>
+      <button>Log in</button>
+    </form>`;
+    return;
+  }
+  const p = adminProducts.find((x) => x.id === editId);
+  $('app').innerHTML = `<h1>Store management</h1>
+  <p class="muted">Signed in as ${esc(session.email || '')} · <button class="secondary" onclick="adminLogout()">Log out</button>
+  <button class="secondary" onclick="loadAdmin()">Refresh</button></p>
+  <div class="admin-grid">
+  <section><h2>${p ? 'Edit' : 'Add'} product</h2>
+  <form onsubmit="saveProduct(event)">
+    <label>Product name<input name="name" required maxlength="160" value="${esc(p ? p.name : '')}"></label>
+    <label>Collection<input name="category" required value="${esc(p ? p.category : '')}"></label>
+    <label>Price (₹)<input name="price" type="number" min="1" step="0.01" required value="${p ? p.pricePaise / 100 : ''}"></label>
+    <label>Compare-at price (₹, optional)<input name="compare" type="number" min="0" step="0.01" value="${p && p.compareAtPaise ? p.compareAtPaise / 100 : ''}"></label>
+    <label>Badge (optional)<input name="badge" value="${esc(p ? p.badge : '')}"></label>
+    <label>Description<textarea name="description">${esc(p ? p.description : '')}</textarea></label>
+    <label>Sizes &amp; stock (e.g. S:10, M:20, L:18, XL:10)<input name="sizes" required value="${esc(p ? p.variants.map((v) => v.size + ':' + v.stock).join(', ') : 'S:10, M:20, L:18, XL:10')}"></label>
+    <label>Image URL (optional)<input name="image_url" value="${esc(p && !p.image.startsWith('assets/') ? p.image : '')}"></label>
+    <label>Or upload image<input type="file" name="image_file" accept="image/png,image/jpeg,image/webp"></label>
+    <label class="checkrow"><input type="checkbox" name="is_active" ${!p || p.isActive ? 'checked' : ''}> Visible in store</label>
+    <p class="error hidden" id="product-error"></p>
+    <button>Save product</button>
+    ${p ? '<button type="button" class="secondary" onclick="editId=null;renderAdmin()">Cancel edit</button>' : ''}
+  </form></section>
+  <section><h2>Products (${adminProducts.length})</h2>
+  ${adminProducts.map((x) => `<div class="line"><span class="grow"><strong>${esc(x.name)}</strong> · ${money(x.pricePaise)} · ${x.variants.map((v) => esc(v.size) + ':' + v.stock).join(' ')}${x.isActive ? '' : ' · hidden'}</span>
+    <button class="secondary" onclick="editId='${esc(x.id)}';renderAdmin();window.scrollTo(0,0)">Edit</button>
+    <button class="secondary" onclick="deleteProduct('${esc(x.id)}')">Delete</button></div>`).join('') || '<p class="muted">Loading…</p>'}
+  </section></div>
+  <h2>Orders (${adminOrders.length})</h2>
+  <p class="muted">Note: setting an order to “cancelled” here does not restock inventory automatically.</p>
+  ${adminOrders.map((o) => `<div class="order-card">
+    <span class="badge">${esc(o.order_number)}</span> <strong>${money(o.total_paise)}</strong>
+    · ${esc(o.payment_method.toUpperCase())} / ${esc(o.payment_status)}
+    <div>${esc(o.customer_name)} · ${esc(o.customer_phone)}</div>
+    <div class="muted">${esc(o.address_line)}, ${esc(o.city)}${o.state ? ', ' + esc(o.state) : ''} — ${esc(o.pincode)}</div>
+    <div class="muted">${(o.order_items || []).map((i) => esc(i.product_name) + ' (' + esc(i.size) + ') × ' + i.quantity).join(', ')}</div>
+    <div class="muted">${new Date(o.created_at).toLocaleString('en-IN')}</div>
+    <label>Status<select onchange="setOrderStatus('${esc(o.id)}',this.value)">
+      ${['pending', 'confirmed', 'packed', 'shipped', 'delivered', 'cancelled'].map((s) => `<option ${s === o.status ? 'selected' : ''}>${s}</option>`).join('')}
+    </select></label></div>`).join('') || '<p class="muted">No orders yet.</p>'}`;
+}
+
+async function adminLogin(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const err = $('login-error');
+  try {
+    const r = await fetch(config.supabaseUrl + '/auth/v1/token?grant_type=password', {
+      method: 'POST',
+      headers: { apikey: config.supabaseAnonKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: String(f.get('email')).trim(), password: String(f.get('password')) }),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok || !data.access_token) throw new Error(data.error_description || data.msg || 'Login failed. Check email and password.');
+    session = { access_token: data.access_token, email: data.user && data.user.email };
+    sessionStorage.setItem('ut-admin-session', JSON.stringify(session));
+    renderAdmin();
+    await loadAdmin();
+  } catch (ex) {
+    err.textContent = ex.message; err.classList.remove('hidden');
+  }
+}
+function adminLogout() {
+  session = null; adminProducts = []; adminOrders = []; editId = null;
+  sessionStorage.removeItem('ut-admin-session');
+  renderAdmin();
+}
+async function loadAdmin() {
+  if (!session) return;
+  try {
+    const [prods, orders] = await Promise.all([
+      sbGet('/rest/v1/products?select=*,product_variants(*)&order=sort_order.asc', session.access_token),
+      sbGet('/rest/v1/orders?select=*,order_items(*)&order=created_at.desc&limit=100', session.access_token),
+    ]);
+    adminProducts = prods.map(normalize);
+    adminOrders = orders;
+    if (page === 'admin') renderAdmin();
+  } catch (ex) {
+    toast(ex.message + ' — you may need to log in again.');
+    if (/401|403|JWT/i.test(ex.message)) adminLogout();
+  }
+}
+const slugify = (s) => s.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'product';
+
+async function saveProduct(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const err = $('product-error');
+  const fail = (m) => { err.textContent = m; err.classList.remove('hidden'); };
+  const sizes = String(f.get('sizes')).split(',').map((part) => {
+    const [size, stock] = part.split(':').map((x) => (x || '').trim());
+    return { size, stock: Number(stock) };
+  }).filter((v) => v.size);
+  if (!sizes.length || sizes.some((v) => !Number.isInteger(v.stock) || v.stock < 0)) {
+    return fail('Sizes must look like S:10, M:20 with whole-number stock.');
+  }
+  try {
+    let imageUrl = String(f.get('image_url') || '').trim();
+    const file = f.get('image_file');
+    if (file && file.size) {
+      if (file.size > 5 * 1024 * 1024) return fail('Choose an image below 5 MB.');
+      const path = Date.now() + '-' + file.name.replace(/[^a-zA-Z0-9._-]/g, '-');
+      const up = await fetch(config.supabaseUrl + '/storage/v1/object/product-images/' + path, {
+        method: 'POST',
+        headers: {
+          apikey: config.supabaseAnonKey,
+          Authorization: 'Bearer ' + session.access_token,
+          'Content-Type': file.type || 'application/octet-stream',
+          'x-upsert': 'true',
+        },
+        body: file,
+      });
+      if (!up.ok) throw new Error('Image upload failed (' + up.status + ')');
+      imageUrl = config.supabaseUrl + '/storage/v1/object/public/product-images/' + path;
+    }
+    const existing = adminProducts.find((x) => x.id === editId);
+    const pricePaise = Math.round(Number(f.get('price')) * 100);
+    const comparePaise = f.get('compare') ? Math.round(Number(f.get('compare')) * 100) : null;
+    const row = {
+      name: String(f.get('name')).trim(),
+      category: String(f.get('category')).trim() || 'Collection',
+      description: String(f.get('description') || '').trim(),
+      price_paise: pricePaise,
+      compare_at_paise: comparePaise && comparePaise >= pricePaise ? comparePaise : null,
+      badge: String(f.get('badge') || '').trim(),
+      image_url: imageUrl || (existing && !existing.image.startsWith('assets/') ? existing.image : ''),
+      is_active: !!f.get('is_active'),
+    };
+    let productId = editId;
+    if (existing) {
+      await sbSend('PATCH', '/rest/v1/products?id=eq.' + existing.id, row, session.access_token);
+    } else {
+      row.slug = slugify(row.name) + '-' + Math.random().toString(36).slice(2, 7);
+      row.sort_order = adminProducts.length + 1;
+      const created = await sbSend('POST', '/rest/v1/products', row, session.access_token);
+      productId = created[0].id;
+    }
+    await sbSend('POST', '/rest/v1/product_variants?on_conflict=product_id,size',
+      sizes.map((v) => ({ product_id: productId, size: v.size, stock: v.stock })),
+      session.access_token, { Prefer: 'resolution=merge-duplicates,return=representation' });
+    if (existing) {
+      const keep = new Set(sizes.map((v) => v.size));
+      const removed = existing.variants.filter((v) => !keep.has(v.size)).map((v) => v.id);
+      if (removed.length) {
+        await sbSend('DELETE', '/rest/v1/product_variants?id=in.(' + removed.join(',') + ')', undefined, session.access_token);
+      }
+    }
+    editId = null;
+    toast('Product saved ✳');
+    await loadAdmin();
+    await init(); // refresh storefront catalogue
+    page = 'admin'; renderAdmin();
+  } catch (ex) { fail(ex.message); }
+}
+async function deleteProduct(id) {
+  if (!confirm('Delete this product?')) return;
+  try {
+    await sbSend('DELETE', '/rest/v1/products?id=eq.' + id, undefined, session.access_token);
+    if (editId === id) editId = null;
+    toast('Product deleted');
+    await loadAdmin();
+    await init();
+    page = 'admin'; renderAdmin();
+  } catch (ex) { toast(ex.message); }
+}
+async function setOrderStatus(id, status) {
+  try {
+    await sbSend('PATCH', '/rest/v1/orders?id=eq.' + id, { status }, session.access_token);
+    const o = adminOrders.find((x) => x.id === id);
+    if (o) o.status = status;
+    toast('Order ' + status);
+  } catch (ex) { toast(ex.message); loadAdmin(); }
+}
+
+init().then(() => { if (session) loadAdmin(); });

@@ -11,8 +11,9 @@ const check = (label, ok) => {
 };
 
 const required = [
-  'package.json', 'index.html', 'src/App.tsx', 'src/components/Storefront.tsx',
-  'src/components/Dashboard.tsx', 'supabase/schema.sql', 'supabase/seed.sql',
+  'package.json', 'site/index.html', 'site/app.js', 'site/assets/hero.svg',
+  'scripts/build.mjs', 'worker/index.ts', 'wrangler.jsonc',
+  'supabase/schema.sql', 'supabase/seed.sql',
   'functions/api/orders.ts', 'functions/api/razorpay/create-order.ts',
   'functions/api/razorpay/verify.ts', 'functions/api/razorpay/webhook.ts',
   '.env.example', '.gitignore', 'README.md',
@@ -33,13 +34,9 @@ for (const needle of [
 
 const envExample = readFileSync(join(root, '.env.example'), 'utf8');
 for (const key of [
-  'VITE_SUPABASE_URL', 'VITE_SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY',
+  'SUPABASE_URL', 'SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY',
   'RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET', 'RAZORPAY_WEBHOOK_SECRET',
 ]) check(`.env.example has ${key}`, envExample.includes(key));
-check(
-  'no VITE_ prefixed secret in .env.example',
-  !/VITE_[A-Z_]*(SERVICE_ROLE|SECRET)/.test(envExample),
-);
 
 // Scan source for anything that looks like a real secret.
 const secretPatterns = [
@@ -66,9 +63,15 @@ for (const file of walk(root)) {
 }
 check(`no hard-coded secrets in repo${leaked.length ? ': ' + leaked.join('; ') : ''}`, leaked.length === 0);
 
-const clientCode = ['src/lib/supabase.ts', 'src/lib/api.ts', 'src/components/Storefront.tsx', 'src/components/Dashboard.tsx']
+const clientCode = ['site/index.html', 'site/app.js']
   .map((f) => readFileSync(join(root, f), 'utf8')).join('\n');
 check('client code never references service-role/secret env', !/SERVICE_ROLE|RAZORPAY_KEY_SECRET|WEBHOOK_SECRET/.test(clientCode));
+check('storefront is Urban Threads', clientCode.includes('URBAN') && clientCode.includes('THREADS'));
+check('storefront loads runtime config', clientCode.includes('/api/config'));
+check('checkout posts COD orders to /api/orders', clientCode.includes("payment_method: 'cod'") && clientCode.includes('/api/orders'));
+const workerCode = readFileSync(join(root, 'worker/index.ts'), 'utf8');
+check('worker serves GET /api/config with anon key only',
+  workerCode.includes("'/api/config'") && workerCode.includes('SUPABASE_ANON_KEY') && !workerCode.includes('SERVICE_ROLE'));
 
 console.log(failures ? `\n${failures} check(s) FAILED` : '\nAll checks passed');
 process.exit(failures ? 1 : 0);
