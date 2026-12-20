@@ -94,8 +94,90 @@ body.drawer-open{overflow:hidden}
 .flip-wrap:active .flip-back{transform:rotateY(0) scale(1.03);opacity:1}
 .flip-wrap:not(:has(.flip-back)):active .flip-front{transform:rotate(-2deg) scale(1.08);opacity:1}}
 @media(prefers-reduced-motion:reduce){.flip-wrap img{transition:none}}
+
+/* Shop grid — clean white catalogue (reference style, original implementation) */
+body{background:#fff;color:#1a1a1a}
+header{background:#fffffff2;border-bottom:1px solid #eee}
+main{max-width:1500px;padding:18px 4% 70px}
+.hero{min-height:300px;background:#f7f7f5}
+.hero h1{font-size:clamp(40px,6vw,84px)}
+.motion-strip{display:none}
+.grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:38px 18px}
+.product{background:#fff;border:0;padding:0;overflow:visible;animation:none}
+.product:hover{transform:none;border-color:transparent}
+.flip-wrap{aspect-ratio:3/4;background:#fff}
+.flip-wrap img{object-fit:contain}
+.card-save{position:absolute;left:0;bottom:14px;z-index:2;background:#e01b22;color:#fff;
+  font-size:13px;font-weight:700;padding:5px 12px;letter-spacing:.01em}
+.card-name{font-size:17px;font-weight:400;letter-spacing:0;margin:14px 0 6px;cursor:pointer;color:#222}
+.card-price{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.card-price strong{font-size:17px;font-weight:800;color:#111;letter-spacing:.01em}
+.card-price .compare{font-size:15px;color:#8a8a8a;text-decoration:line-through;margin:0}
+.card-sizes{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:12px}
+.size-pill{min-width:38px;padding:7px 8px;background:#fff;color:#333;border:1px solid #d9d9d9;
+  border-radius:5px;font-size:13px;font-weight:500;letter-spacing:0;text-transform:none}
+.size-pill:hover{background:#f2f2f2;color:#111;transform:none;box-shadow:none}
+.size-pill.active{border-color:#111;color:#111;font-weight:700;background:#fff}
+.size-pill.soldout{color:#c4c4c4;text-decoration:line-through;background:#fafafa;cursor:not-allowed}
+.card-add{width:34px;height:34px;min-width:34px;border-radius:50%;background:#111;color:#fff;
+  border:1px solid #111;font-size:20px;line-height:1;padding:0;display:grid;place-items:center}
+.card-add:hover{background:#333;color:#fff;transform:none;box-shadow:none}
+.card-add:disabled{opacity:.35}
+@media(max-width:1000px){.grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:650px){.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:28px 12px}
+  .hero{min-height:380px}.card-name{font-size:15px}.card-price strong{font-size:15px}
+  .card-price .compare{font-size:13px}.size-pill{min-width:32px;padding:6px 5px;font-size:12px}
+  .product button{width:auto}.card-add{width:32px;height:32px;min-width:32px}}
+
+/* PDP upgrade */
+.announce{overflow:hidden;background:#111;color:#fff;padding:9px 0;font-size:12px;font-weight:800;letter-spacing:.14em;white-space:nowrap}
+.announce-track{display:inline-block;min-width:max-content;animation:marquee 24s linear infinite}
+.announce-track span{padding:0 28px}
+.pdp{grid-template-columns:1.05fr .95fr;gap:48px;max-width:1280px;margin:20px auto 0}
+.pdp-stage{position:relative;background:#fff}
+.pdp-main{aspect-ratio:3/4}
+.gallery-arrow{position:absolute;top:50%;transform:translateY(-50%);width:42px;height:42px;border-radius:50%;background:#fff;color:#111;border:1px solid #ddd;font-size:24px;line-height:1;padding:0;display:grid;place-items:center;box-shadow:0 4px 14px #0002}
+.gallery-arrow:hover{background:#111;color:#fff;transform:translateY(-50%)}
+.gallery-arrow.prev{left:12px}.gallery-arrow.next{right:12px}
+.pdp-thumbs{flex-wrap:nowrap;overflow-x:auto;padding-bottom:6px}
+.pdp-thumb{flex:none;width:82px;height:100px;border:1px solid #ddd}
+.pdp-thumb.active{border:2px solid #111}
+.pdp-info h1{font-size:clamp(26px,3vw,38px);font-weight:600;letter-spacing:-.01em;margin:8px 0 12px}
+.pdp-price{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0}
+.pdp-price strong{font-size:26px}
+.pdp-price .compare{margin:0;font-size:18px}
+.save-badge{background:#e01b22;border-radius:3px;margin:0}
+.pdp-tax{margin:4px 0 18px}
+.offers-title{font-size:13px;letter-spacing:.12em;margin:18px 0 10px}
+.offer-card{min-width:210px;border:1px solid #ddd;border-radius:8px;padding:14px}
+.size-head{display:flex;justify-content:space-between;align-items:center;margin-top:22px}
+.size-head h3{margin:0;font-size:16px}
+.sizing-btn{background:none;border:0;color:#111;text-decoration:underline;font-size:13px;letter-spacing:0;text-transform:none;padding:6px}
+.sizing-btn:hover{background:none;color:#555;transform:none}
+.pdp-size{min-width:52px;padding:11px 10px;font-size:14px}
+.pdp-qty-row{display:flex;align-items:center;gap:10px;margin-top:14px}
+.pdp-actions{max-width:none}
+.pdp-add{width:100%;background:#111;color:#fff;padding:18px;font-size:15px;letter-spacing:.08em}
+.pdp-tabs{display:flex;gap:0;border-bottom:1px solid #ddd;margin-top:30px;overflow-x:auto}
+.pdp-tab{background:none;border:0;border-bottom:2px solid transparent;color:#666;padding:12px 16px;font-size:14px;letter-spacing:0;text-transform:none;white-space:nowrap}
+.pdp-tab:hover{background:none;color:#111;transform:none}
+.pdp-tab.active{color:#111;font-weight:800;border-bottom-color:#111}
+.pdp-tab-body{padding:16px 2px;line-height:1.6;color:#333;font-size:15px}
+.pdp-detail-list{margin:0;padding-left:18px;display:grid;gap:8px}
+.sizing-card{max-width:560px;text-align:left;overflow-x:auto}
+.sizing-card .size-table{width:100%}
+.pdp-sticky{position:fixed;left:0;right:0;bottom:0;z-index:35;background:#fff;border-top:1px solid #ddd;box-shadow:0 -8px 24px #0002;display:flex;align-items:center;gap:14px;padding:10px 4%}
+.pdp-sticky img{width:52px;height:62px;object-fit:contain;background:#fff}
+.pdp-sticky-info{display:grid;gap:2px;flex:1;min-width:0}
+.pdp-sticky-info strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pdp-sticky select{padding:11px}
+.pdp-sticky button{background:#111;color:#fff;padding:14px 26px;letter-spacing:.06em}
+.related{max-width:1280px;margin:64px auto 0}
+.related h2{font-size:28px;font-weight:600}
+@media(max-width:760px){.pdp{grid-template-columns:1fr;gap:24px}.pdp-sticky-info span{display:none}.pdp-sticky button{padding:13px 16px}}
 </style></head>
 <body>
+<div class="announce" aria-label="10 percent off on first order"><div class="announce-track"><span>10% OFF ON FIRST ORDER</span><span>10% OFF ON FIRST ORDER</span><span>10% OFF ON FIRST ORDER</span><span>10% OFF ON FIRST ORDER</span><span>10% OFF ON FIRST ORDER</span><span>10% OFF ON FIRST ORDER</span><span>10% OFF ON FIRST ORDER</span><span>10% OFF ON FIRST ORDER</span></div></div>
 <header><strong>URBAN<span>✳</span>THREADS</strong><nav>
 <button class="secondary" onclick="show('shop')">Shop</button>
 <button class="secondary" id="account-btn" onclick="show('account')">Login</button>

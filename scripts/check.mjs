@@ -112,7 +112,7 @@ check('cart drawer + tier progress wired',
   clientCode.includes('openCartDrawer') && clientCode.includes('TIER_OFFERS')
   && clientCode.includes('away from FLAT'));
 check('product detail page wired',
-  clientCode.includes('renderProduct') && clientCode.includes('Available Offers')
+  clientCode.includes('renderProduct') && clientCode.includes('AVAILABLE OFFERS')
   && clientCode.includes('ADD TO CART') && clientCode.includes('BUY NOW'));
 check('product card hover flip wired',
   clientCode.includes('flip-wrap') && clientCode.includes('flip-back') && clientCode.includes('p.images[1]'));
@@ -127,5 +127,18 @@ const orderHandler = readFileSync(join(root, 'functions/_lib/orderHandler.ts'), 
 check('server verifies customer token and links order',
   orderHandler.includes('/auth/v1/user') && orderHandler.includes('attachCustomerUserId'));
 
+check('shop grid card: save badge, size pills, + add button',
+  clientCode.includes('card-save') && clientCode.includes('size-pill')
+  && clientCode.includes('card-add') && clientCode.includes('selectCardSize'));
+check('compare-at display derivation present (display only)',
+  clientCode.includes('compareAtDisplay') && clientCode.includes('1.35'));
+check('PDP gallery arrows + thumbs + sticky bar wired',
+  clientCode.includes('galleryMove') && clientCode.includes('pdp-sticky')
+  && clientCode.includes('watchStickyBar') && clientCode.includes('You may also like'));
+check('PDP offers, sizing modal, tabs wired',
+  clientCode.includes('AVAILABLE OFFERS') && clientCode.includes('openSizingChart')
+  && clientCode.includes('Exchange Policy') && clientCode.includes('7-day size exchange')
+  && clientCode.includes('Size - '));
+check('announcement marquee present', clientCode.includes('10% OFF ON FIRST ORDER') && clientCode.includes('announce-track'));
 console.log(failures ? `\n${failures} check(s) FAILED` : '\nAll checks passed');
 process.exit(failures ? 1 : 0);

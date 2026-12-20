@@ -168,8 +168,8 @@ function showProduct(productId) {
   closeCartDrawer();
   currentProductId = productId;
   const prod = products.find((x) => x.id === productId);
-  const firstInStock = prod && prod.variants.find((v) => v.stock > 0);
-  selectedVariantId = firstInStock ? firstInStock.id : (prod && prod.variants[0] && prod.variants[0].id);
+  const dv = prod && defaultVariant(prod);
+  selectedVariantId = dv && dv.id;
   galleryIndex = 0;
   if (page !== 'product') history.pushState({ page: 'product', productId }, '', '#product/' + encodeURIComponent(productId));
   page = 'product'; render(); window.scrollTo(0, 0);
@@ -179,14 +179,15 @@ window.addEventListener('popstate', (e) => {
   if (page === 'product') {
     currentProductId = (e.state && e.state.productId) || decodeURIComponent(location.hash.slice(9));
     const prod = products.find((x) => x.id === currentProductId);
-    const firstInStock = prod && prod.variants.find((v) => v.stock > 0);
-    selectedVariantId = firstInStock ? firstInStock.id : (prod && prod.variants[0] && prod.variants[0].id);
+    const dv = prod && defaultVariant(prod);
+    selectedVariantId = dv && dv.id;
     galleryIndex = 0;
   }
   closeCartDrawer();
   render(); window.scrollTo(0, 0);
 });
 function render() {
+  if (page !== 'product') removeStickyBar();
   $('count').textContent = bag.reduce((s, i) => s + i.quantity, 0);
   if (page === 'shop') renderShop();
   else if (page === 'cart') renderBag();
@@ -226,34 +227,59 @@ function renderShop() {
   catalog();
 }
 
+
+/* Display compare-at: real compare_at_paise when set; otherwise a derived
+   ~35%-higher x99 figure for display only (never sent to the server). */
+function compareAtDisplay(prod) {
+  if (prod.compareAtPaise && prod.compareAtPaise > prod.pricePaise) return prod.compareAtPaise;
+  const rupees = prod.pricePaise / 100;
+  return (Math.ceil((rupees * 1.35) / 100) * 100 - 1) * 100;
+}
+const money2 = (paise) => '₹ ' + (Number(paise || 0) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+let cardSize = {}; // productId -> selected variantId on shop grid
+function defaultVariant(prod) {
+  return prod.variants.find((v) => v.size === 'M' && v.stock > 0)
+    || prod.variants.find((v) => v.stock > 0) || prod.variants[0];
+}
+function selectCardSize(productId, variantId, el) {
+  cardSize[productId] = variantId;
+  const row = el.closest('.card-sizes');
+  if (row) row.querySelectorAll('.size-pill').forEach((b) => b.classList.toggle('active', b.dataset.variant === variantId));
+}
+
+function productCardHtml(p) {
+  const anyStock = p.variants.some((v) => v.stock > 0);
+  const compare = compareAtDisplay(p);
+  const savePct = compare > p.pricePaise ? Math.round((1 - p.pricePaise / compare) * 100) : 0;
+  const sel = p.variants.find((v) => v.id === cardSize[p.id] && v.stock > 0) || defaultVariant(p);
+  if (sel) cardSize[p.id] = sel.id;
+  return `<article class="product">
+  <div class="flip-wrap" onclick="showProduct('${esc(p.id)}')" title="View ${esc(p.name)}">
+    <img class="flip-front" src="${esc(p.image)}" alt="${esc(p.name)}" loading="lazy">
+    ${(p.images && p.images[1]) ? `<img class="flip-back" src="${esc(p.images[1])}" alt="${esc(p.name)} — another angle" loading="lazy">` : ''}
+    ${savePct ? `<span class="card-save">Save ${savePct}%</span>` : ''}
+  </div>
+  <h3 class="card-name" onclick="showProduct('${esc(p.id)}')">${esc(p.name)}</h3>
+  <div class="card-price"><strong>${money2(p.pricePaise)}</strong><span class="compare">${money2(compare)}</span></div>
+  <div class="card-sizes">
+    ${p.variants.map((v) => `<button type="button" data-variant="${esc(v.id)}"
+      class="size-pill ${sel && v.id === sel.id ? 'active' : ''} ${v.stock <= 0 ? 'soldout' : ''}"
+      ${v.stock <= 0 ? 'disabled' : ''} aria-label="Size ${esc(v.size)}${v.stock <= 0 ? ' sold out' : ''}"
+      onclick="selectCardSize('${esc(p.id)}','${esc(v.id)}',this)">${esc(v.size)}</button>`).join('')}
+    <button type="button" class="card-add" ${anyStock ? '' : 'disabled'}
+      aria-label="Add ${esc(p.name)} to bag" onclick="addToBag('${esc(p.id)}')">+</button>
+  </div></article>`;
+}
 function catalog() {
   const q = $('search').value.toLowerCase(), f = $('filter').value;
   $('catalog').innerHTML = products
     .filter((p) => (p.name + ' ' + p.description).toLowerCase().includes(q) && (!f || p.category === f))
-    .map((p) => {
-      const anyStock = p.variants.some((v) => v.stock > 0);
-      return `<article class="product">
-      <div class="flip-wrap" onclick="showProduct('${esc(p.id)}')" title="View ${esc(p.name)}">
-        <img class="flip-front" src="${esc(p.image)}" alt="${esc(p.name)}" loading="lazy">
-        ${(p.images && p.images[1]) ? `<img class="flip-back" src="${esc(p.images[1])}" alt="${esc(p.name)} — another angle" loading="lazy">` : ''}
-      </div>
-      <small>${esc(p.category)}${p.badge ? ' · ' + esc(p.badge) : ''}</small>
-      <h3 style="cursor:pointer" onclick="showProduct('${esc(p.id)}')">${esc(p.name)}</h3>
-      <strong>${money(p.pricePaise)}</strong>${p.compareAtPaise ? `<span class="compare">${money(p.compareAtPaise)}</span>` : ''}
-      <p class="muted">${esc(p.description)}</p>
-      <div class="sizeqty">
-        <select id="size-${esc(p.id)}" aria-label="Size for ${esc(p.name)}">
-          ${p.variants.map((v) => `<option value="${esc(v.id)}" ${v.stock <= 0 ? 'disabled' : ''}>${esc(v.size)}${v.stock <= 0 ? ' — sold out' : v.stock <= 5 ? ' — only ' + v.stock + ' left' : ''}</option>`).join('')}
-        </select>
-        <input class="qty" id="qty-${esc(p.id)}" type="number" min="1" max="20" value="1" aria-label="Quantity">
-        <button ${anyStock ? '' : 'disabled'} onclick="addToBag('${esc(p.id)}')">${anyStock ? 'Add to bag' : 'Sold out'}</button>
-      </div></article>`;
-    }).join('') || 'No products found.';
+    .map(productCardHtml).join('') || 'No products found.';
 }
-
 function addToBag(productId) {
-  const variantId = $('size-' + productId).value;
-  const qty = Math.max(1, Math.min(20, Number($('qty-' + productId).value) || 1));
+  const prod = products.find((x) => x.id === productId);
+  const variantId = cardSize[productId] || (prod && defaultVariant(prod) && defaultVariant(prod).id);
+  const qty = 1;
   const found = findVariant(variantId);
   if (!found) return;
   const line = bag.find((i) => i.variantId === variantId);
@@ -334,64 +360,125 @@ function productImages(prod) {
   return imgs.length ? imgs : [prod.image];
 }
 function offersCardsHtml() {
-  return `<h3>Available Offers</h3><div class="offers-row">${TIER_OFFERS.map((t) => `
-    <div class="offer-card"><strong>${money(t.offPaise)} OFF</strong>
-    <span>Orders above ${money(t.thresholdPaise)}</span>
+  return `<h3 class="offers-title">AVAILABLE OFFERS</h3><div class="offers-row">${TIER_OFFERS.map((t) => `
+    <div class="offer-card"><strong>FLAT ${money(t.offPaise)} OFF</strong>
+    <span>on orders above ${money(t.thresholdPaise)}</span>
     <span><span class="offer-code">${esc(t.code)}</span> ⚡ Auto Applied</span></div>`).join('')}
   </div>`;
+}
+let pdpTab = 'description';
+const SIZE_CHART = [['XS',36,25,23],['S',38,26,24],['M',40,27,24.5],['L',42,28,25],['XL',44,29,25.5],['XXL',46,30,26]];
+function sizingModalHtml() {
+  return `<div id="sizing-modal" class="modal-backdrop hidden" onclick="if(event.target===this)closeSizingChart()">
+    <div class="modal-card sizing-card" role="dialog" aria-modal="true" aria-label="Sizing chart">
+      <button class="modal-close secondary" aria-label="Close" onclick="closeSizingChart()">✕</button>
+      <h2>Sizing chart</h2><p class="muted">Measurements in inches. Between sizes? Size up for a relaxed fit.</p>
+      <table class="size-table"><tr><th>Size</th><th>Chest</th><th>Length</th><th>Sleeve</th></tr>
+      ${SIZE_CHART.map(([sz,c,l,sl]) => `<tr><td>${sz}</td><td>${c}</td><td>${l}</td><td>${sl}</td></tr>`).join('')}
+      </table></div></div>`;
+}
+function openSizingChart(){ const m=$('sizing-modal'); if(m) m.classList.remove('hidden'); }
+function closeSizingChart(){ const m=$('sizing-modal'); if(m) m.classList.add('hidden'); }
+function galleryMove(dir){
+  const prod = products.find((x) => x.id === currentProductId); if(!prod) return;
+  const n = productImages(prod).length;
+  galleryIndex = (galleryIndex + dir + n) % n; renderProduct();
+}
+function categoryDetails(prod){
+  const c = (prod.category||'').toLowerCase();
+  if (c.includes('hood')) return ['Boxy, relaxed fit','Heavyweight fleece, brushed inside','400 GSM placeholder — update in admin'];
+  if (c.includes('tee')||c.includes('t-shirt')) return ['Oversized drop-shoulder fit','Premium cotton jersey','240 GSM placeholder — update in admin'];
+  if (c.includes('jacket')||c.includes('windbreaker')) return ['Relaxed layered fit','Durable outer shell with lining','Fabric placeholder — update in admin'];
+  if (c.includes('bottom')||c.includes('pant')||c.includes('jogger')||c.includes('cargo')) return ['Relaxed tapered fit','Cotton-blend twill / fleece','Fabric placeholder — update in admin'];
+  return ['Relaxed everyday fit','Premium blended fabric','Fabric placeholder — update in admin'];
+}
+function pdpTabsHtml(prod){
+  const tabs=[['description','Description'],['details','Details'],['exchange','Exchange Policy']];
+  let body='';
+  if(pdpTab==='description') body=`<p>${esc(prod.description||'An everyday essential with a considered silhouette, made to be worn on repeat.')}</p>`;
+  else if(pdpTab==='details'){ const d=categoryDetails(prod);
+    body=`<ul class="pdp-detail-list"><li><strong>Fit:</strong> ${esc(d[0])}</li><li><strong>Fabric:</strong> ${esc(d[1])}</li><li><strong>Weight:</strong> ${esc(d[2])}</li><li><strong>Care:</strong> Machine wash cold, inside out. Do not iron on print.</li></ul>`; }
+  else body=`<p>Size not right? We offer a 7-day size exchange from delivery, subject to the item being unused, unwashed and with tags intact. Message us with your order number and the size you need, and we will arrange the swap. Exchanges are for size only; sale items may be excluded.</p>`;
+  return `<div class="pdp-tabs" role="tablist">${tabs.map(([id,label])=>`<button type="button" role="tab" aria-selected="${pdpTab===id}" class="pdp-tab ${pdpTab===id?'active':''}" onclick="pdpTab='${id}';renderProduct()">${label}</button>`).join('')}</div><div class="pdp-tab-body">${body}</div>`;
+}
+function stickyBarHtml(prod, anyStock){
+  return `<div id="pdp-sticky" class="pdp-sticky hidden">
+    <img src="${esc(prod.image)}" alt="">
+    <div class="pdp-sticky-info"><strong>${esc(prod.name)}</strong><span>${money2(prod.pricePaise)}</span></div>
+    <select aria-label="Size" onchange="selectedVariantId=this.value;renderProduct()">
+      ${prod.variants.map((v)=>`<option value="${esc(v.id)}" ${v.id===selectedVariantId?'selected':''} ${v.stock<=0?'disabled':''}>${esc(v.size)}${v.stock<=0?' (sold out)':''}</option>`).join('')}
+    </select>
+    <button ${anyStock?'':'disabled'} onclick="addFromPdp(false)">${anyStock?'Add to cart':'Sold out'}</button>
+  </div>`;
+}
+function removeStickyBar(){ const b=$('pdp-sticky'); if(b) b.remove(); if(window.__pdpScroll){removeEventListener('scroll',window.__pdpScroll);window.__pdpScroll=null;} }
+function watchStickyBar(){
+  if(window.__pdpScroll) removeEventListener('scroll',window.__pdpScroll);
+  window.__pdpScroll=()=>{
+    const bar=$('pdp-sticky'), box=$('pdp-buybox');
+    if(!bar||!box||page!=='product'){ if(bar) bar.classList.add('hidden'); return; }
+    bar.classList.toggle('hidden', box.getBoundingClientRect().bottom > 0);
+  };
+  addEventListener('scroll',window.__pdpScroll,{passive:true});
+  window.__pdpScroll();
 }
 function renderProduct() {
   const prod = products.find((x) => x.id === currentProductId);
   if (!prod) { $('app').innerHTML = '<h1>Product not found</h1><button onclick="show(\'shop\')">Back to shop</button>'; return; }
   if (!selectedVariantId || !prod.variants.some((v) => v.id === selectedVariantId)) {
-    const first = prod.variants.find((v) => v.stock > 0) || prod.variants[0];
-    selectedVariantId = first && first.id;
+    const dv = defaultVariant(prod); selectedVariantId = dv && dv.id;
   }
   const imgs = productImages(prod);
   if (galleryIndex >= imgs.length) galleryIndex = 0;
-  const savePct = prod.compareAtPaise && prod.compareAtPaise > prod.pricePaise
-    ? Math.round((1 - prod.pricePaise / prod.compareAtPaise) * 100) : 0;
+  const compare = compareAtDisplay(prod);
+  const savePct = compare > prod.pricePaise ? Math.round((1 - prod.pricePaise / compare) * 100) : 0;
   const anyStock = prod.variants.some((v) => v.stock > 0);
+  const selVar = prod.variants.find((v) => v.id === selectedVariantId);
+  const related = products.filter((p) => p.id !== prod.id)
+    .sort((a,b)=>((b.category===prod.category)-(a.category===prod.category))).slice(0,4);
   $('app').innerHTML = `<button class="secondary" onclick="show('shop')">← Back</button>
   <div class="pdp">
     <div class="pdp-gallery">
-      <img class="pdp-main" src="${esc(imgs[galleryIndex])}" alt="${esc(prod.name)}">
+      <div class="pdp-stage">
+        <img class="pdp-main" src="${esc(imgs[galleryIndex])}" alt="${esc(prod.name)}">
+        ${imgs.length>1?`<button type="button" class="gallery-arrow prev" aria-label="Previous image" onclick="galleryMove(-1)">‹</button>
+        <button type="button" class="gallery-arrow next" aria-label="Next image" onclick="galleryMove(1)">›</button>`:''}
+      </div>
       <div class="pdp-thumbs">${imgs.map((src, i) => `
         <button type="button" class="pdp-thumb ${i === galleryIndex ? 'active' : ''}" onclick="galleryIndex=${i};renderProduct()" aria-label="View image ${i + 1}">
           <img src="${esc(src)}" alt=""></button>`).join('')}
       </div>
       ${imgs.length === 1 ? '<p class="muted">More angles coming soon.</p>' : ''}
     </div>
-    <div class="pdp-info">
+    <div class="pdp-info" id="pdp-buybox">
       <small class="muted">${esc(prod.category)}${prod.badge ? ' · ' + esc(prod.badge) : ''}</small>
       <h1>${esc(prod.name)}</h1>
-      <p class="pdp-price"><strong>${money(prod.pricePaise)}</strong>
-        ${prod.compareAtPaise ? `<span class="compare">${money(prod.compareAtPaise)}</span>` : ''}
+      <p class="pdp-price"><strong>${money2(prod.pricePaise)}</strong>
+        <span class="compare">${money2(compare)}</span>
         ${savePct ? `<span class="save-badge">Save ${savePct}%</span>` : ''}</p>
-      <p class="muted">${esc(prod.description)}</p>
+      <p class="muted pdp-tax">Inclusive of all taxes</p>
       ${offersCardsHtml()}
-      <p><button type="button" class="secondary" onclick="document.getElementById('sizing-chart').classList.toggle('hidden')">📏 Sizing chart</button></p>
-      <div id="sizing-chart" class="hidden">
-        <table class="size-table"><tr><th>Size</th><th>Chest (in)</th><th>Length (in)</th></tr>
-        ${[['S', 38, 26], ['M', 40, 27], ['L', 42, 28], ['XL', 44, 29], ['XXL', 46, 30]]
-          .map(([sz, c, l]) => `<tr><td>${sz}</td><td>${c}</td><td>${l}</td></tr>`).join('')}
-        </table>
-      </div>
+      <div class="size-head"><h3>Size - ${esc(selVar ? selVar.size : '')}</h3>
+        <button type="button" class="sizing-btn" onclick="openSizingChart()">📏 Sizing chart</button></div>
       <p class="muted">Model is 5'8" (172 cm), 70 kg, wearing M size.</p>
-      <h3>Size${selectedVariantId ? ' — ' + esc((prod.variants.find((v) => v.id === selectedVariantId) || {}).size || '') : ''}</h3>
       <div class="size-row">${prod.variants.map((v) => `
-        <button type="button" class="size-btn ${v.id === selectedVariantId ? 'active' : ''} ${v.stock <= 0 ? 'soldout' : ''}"
+        <button type="button" class="size-pill pdp-size ${v.id === selectedVariantId ? 'active' : ''} ${v.stock <= 0 ? 'soldout' : ''}"
           ${v.stock <= 0 ? 'disabled' : ''} onclick="selectedVariantId='${esc(v.id)}';renderProduct()">${esc(v.size)}</button>`).join('')}
       </div>
-      <p class="stock-note">${(() => { const v = prod.variants.find((x) => x.id === selectedVariantId); return v && v.stock > 0 && v.stock <= 5 ? 'Only ' + v.stock + ' left in this size' : ''; })()}</p>
-      <label>Quantity <input class="qty" id="pdp-qty" type="number" min="1" max="20" value="1"></label>
+      <p class="stock-note">${selVar && selVar.stock > 0 && selVar.stock <= 5 ? 'Only ' + selVar.stock + ' left in this size' : ''}</p>
+      <label class="pdp-qty-row">Quantity <input class="qty" id="pdp-qty" type="number" min="1" max="20" value="1"></label>
       <div class="pdp-actions">
-        <button ${anyStock ? '' : 'disabled'} onclick="addFromPdp(false)">${anyStock ? 'ADD TO CART' : 'SOLD OUT'}</button>
+        <button class="pdp-add" ${anyStock ? '' : 'disabled'} onclick="addFromPdp(false)">${anyStock ? 'ADD TO CART' : 'SOLD OUT'}</button>
         <button class="secondary" ${anyStock ? '' : 'disabled'} onclick="addFromPdp(true)">BUY NOW</button>
       </div>
       <p class="muted">Cash on delivery available${razorpayEnabled() ? ' · Pay Online (UPI / cards)' : ''}.</p>
+      ${pdpTabsHtml(prod)}
     </div>
-  </div>`;
+  </div>
+  ${related.length?`<section class="related"><h2>You may also like</h2><div class="grid related-grid">${related.map(productCardHtml).join('')}</div></section>`:''}
+  ${sizingModalHtml()}
+  ${stickyBarHtml(prod, anyStock)}`;
+  watchStickyBar();
 }
 function addFromPdp(buyNow) {
   const found = findVariant(selectedVariantId);
