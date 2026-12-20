@@ -21,7 +21,12 @@ export default {
     if (url.pathname === '/api/config') {
       if (request.method !== 'GET') return json({ error: 'Method not allowed' }, 405);
       // Anon key is browser-safe by design; RLS controls what it can do.
-      return json({ supabaseUrl: env.SUPABASE_URL || '', supabaseAnonKey: env.SUPABASE_ANON_KEY || '' });
+      // Razorpay: expose only whether it is configured, never the values.
+      return json({
+        supabaseUrl: env.SUPABASE_URL || '',
+        supabaseAnonKey: env.SUPABASE_ANON_KEY || '',
+        razorpayEnabled: Boolean(env.RAZORPAY_KEY_ID && env.RAZORPAY_KEY_SECRET),
+      });
     }
     const handler = routes[url.pathname];
     if (handler) {

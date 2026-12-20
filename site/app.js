@@ -20,7 +20,7 @@ const SAMPLE = [
   variants: ['S', 'M', 'L', 'XL'].map((size) => ({ id: 'sample-' + (i + 1) + '-' + size, size, stock: 10 })),
 }));
 
-let config = null;          // { supabaseUrl, supabaseAnonKey }
+let config = null;          // { supabaseUrl, supabaseAnonKey, razorpayEnabled }
 let products = SAMPLE;
 let settings = null;
 let live = false;
@@ -188,7 +188,10 @@ function addToBag(productId) {
   toast('Added to your bag ✳');
 }
 
-/* ── Bag + COD checkout ───────────────────────────────────────────────── */
+/* ── Bag + checkout (COD, plus Pay Online when the server enables it) ─── */
+function razorpayEnabled() {
+  return live && !!config && config.razorpayEnabled === true;
+}
 function bagLines() {
   return bag.map((i) => ({ ...i, ...findVariant(i.variantId) })).filter((i) => i.product);
 }
@@ -206,9 +209,10 @@ function totals(promoCode) {
 
 function renderBag() {
   if (lastOrder) {
-    $('app').innerHTML = `<div class="success"><h2>Order placed ✳</h2>
+    const paidOnline = lastOrder.payment_method === 'razorpay' && lastOrder.payment_status === 'paid';
+    $('app').innerHTML = `<div class="success"><h2>${paidOnline ? 'Payment successful ✳' : 'Order placed ✳'}</h2>
       <p>Your order number is <strong>${esc(lastOrder.order_number)}</strong>.</p>
-      <p>Total to pay on delivery: <strong>${money(lastOrder.total_paise)}</strong></p>
+      <p>${paidOnline ? 'Total paid online' : 'Total to pay on delivery'}: <strong>${money(lastOrder.total_paise)}</strong></p>
       <p class="muted">Keep your phone handy — we may call to confirm before dispatch.</p>
       <button onclick="lastOrder=null;show('shop')">Continue shopping</button></div>`;
     return;
@@ -228,11 +232,14 @@ function renderBag() {
     <div><span>Subtotal</span><span>${money(t.subtotal)}</span></div>
     ${t.discount ? `<div><span>Promo discount</span><span>−${money(t.discount)}</span></div>` : ''}
     <div><span>Shipping</span><span>${t.shipping ? money(t.shipping) : 'Free'}</span></div>
-    <div class="grand"><span>Pay on delivery</span><span>${money(t.total)}</span></div>
+    <div class="grand"><span>${razorpayEnabled() ? 'Total' : 'Pay on delivery'}</span><span>${money(t.total)}</span></div>
     <p class="muted">Final total is confirmed by the store when you place the order.</p>
   </div>
   <form id="checkout" onsubmit="checkout(event)">
-    <h2 style="margin-top:0">Cash on delivery</h2>
+    <h2 style="margin-top:0">${razorpayEnabled() ? 'Checkout' : 'Cash on delivery'}</h2>
+    ${razorpayEnabled() ? `
+    <label class="checkrow"><input type="radio" name="payment_method" value="cod" checked onchange="paymentMethodChanged()"> Cash on delivery</label>
+    <label class="checkrow"><input type="radio" name="payment_method" value="razorpay" onchange="paymentMethodChanged()"> Pay Online (UPI / cards)</label>` : ''}
     <label>Full name<input name="name" required maxlength="120" autocomplete="name"></label>
     <label>Mobile number (10-digit)<input name="phone" required inputmode="numeric" autocomplete="tel" placeholder="98765 43210"></label>
     <label>Email (optional)<input name="email" type="email" autocomplete="email"></label>
@@ -266,6 +273,30 @@ function changeQty(variantId, delta) {
 }
 function removeLine(variantId) { bag = bag.filter((i) => i.variantId !== variantId); saveBag(); renderBag(); }
 
+function orderButtonLabel(method) {
+  return method === 'razorpay' ? 'Pay Online' : 'Place COD order';
+}
+function paymentMethodChanged() {
+  const selected = document.querySelector('input[name="payment_method"]:checked');
+  const btn = $('place-order');
+  if (btn && live) btn.textContent = orderButtonLabel(selected ? selected.value : 'cod');
+}
+
+let razorpayScriptPromise = null;
+function loadRazorpayCheckout() {
+  if (window.Razorpay) return Promise.resolve();
+  if (!razorpayScriptPromise) {
+    razorpayScriptPromise = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+      script.onload = () => (window.Razorpay ? resolve() : reject(new Error('Online payment could not be loaded. Please try again or choose Cash on delivery.')));
+      script.onerror = () => reject(new Error('Online payment could not be loaded. Please try again or choose Cash on delivery.'));
+      document.head.append(script);
+    }).catch((ex) => { razorpayScriptPromise = null; throw ex; });
+  }
+  return razorpayScriptPromise;
+}
+
 async function checkout(e) {
   e.preventDefault();
   const f = new FormData(e.target);
@@ -275,33 +306,100 @@ async function checkout(e) {
   const fail = (msg) => { err.textContent = msg; err.classList.remove('hidden'); };
   if (!/^[6-9]\d{9}$/.test(phone)) return fail('Enter a valid 10-digit Indian mobile number.');
   if (!/^\d{6}$/.test(pincode)) return fail('Enter a valid 6-digit PIN code.');
+  // Pay Online is honoured only when the server says it is configured.
+  const method = razorpayEnabled() && f.get('payment_method') === 'razorpay' ? 'razorpay' : 'cod';
+  const customer = {
+    name: String(f.get('name')).trim(), phone,
+    email: String(f.get('email') || '').trim(),
+    address_line: String(f.get('address')).trim(),
+    city: String(f.get('city')).trim(), state: String(f.get('state') || '').trim(),
+    pincode,
+  };
   const btn = $('place-order');
-  btn.disabled = true; btn.textContent = 'Placing order…';
+  const resetButton = () => { btn.disabled = false; btn.textContent = orderButtonLabel(method); };
+  btn.disabled = true;
+  btn.textContent = method === 'razorpay' ? 'Starting payment…' : 'Placing order…';
+  err.classList.add('hidden');
   try {
+    // Load the payment script before creating the order, so a script
+    // failure never reserves stock or leaves a pending order behind.
+    if (method === 'razorpay') await loadRazorpayCheckout();
     const r = await fetch('/api/orders', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        payment_method: 'cod',
+        payment_method: method === 'razorpay' ? 'razorpay' : 'cod',
         promo_code: String(f.get('promo') || '').trim(),
-        customer: {
-          name: String(f.get('name')).trim(), phone,
-          email: String(f.get('email') || '').trim(),
-          address_line: String(f.get('address')).trim(),
-          city: String(f.get('city')).trim(), state: String(f.get('state') || '').trim(),
-          pincode,
-        },
+        customer,
         items: bag.map((i) => ({ variant_id: i.variantId, quantity: i.quantity })),
       }),
     });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(data.error || 'Could not place your order. Please try again.');
-    lastOrder = data;
-    bag = []; saveBag();
-    renderBag(); window.scrollTo(0, 0);
+    if (method === 'cod') {
+      lastOrder = data;
+      bag = []; saveBag();
+      renderBag(); window.scrollTo(0, 0);
+      return;
+    }
+    if (!data.razorpay_key_id || !data.razorpay_order_id || !data.total_paise) {
+      throw new Error('Could not start online payment. Please try again or choose Cash on delivery.');
+    }
+    let settled = false;
+    const rzp = new window.Razorpay({
+      key: data.razorpay_key_id,
+      amount: data.total_paise,
+      currency: 'INR',
+      order_id: data.razorpay_order_id,
+      prefill: { name: customer.name, contact: customer.phone, email: customer.email },
+      modal: {
+        ondismiss: () => {
+          if (settled) return;
+          settled = true;
+          fail('Payment was cancelled. Your bag is unchanged — try again or choose Cash on delivery.');
+          resetButton();
+        },
+      },
+      handler: async (response) => {
+        settled = true;
+        btn.textContent = 'Verifying payment…';
+        try {
+          const vr = await fetch('/api/razorpay/verify', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              razorpay_order_id: response.razorpay_order_id,
+              razorpay_payment_id: response.razorpay_payment_id,
+              razorpay_signature: response.razorpay_signature,
+            }),
+          });
+          const verified = await vr.json().catch(() => ({}));
+          if (!vr.ok || !verified.ok) throw new Error(verified.error || 'Payment verification failed.');
+          lastOrder = {
+            ...data,
+            order_number: verified.order_number || data.order_number,
+            payment_method: 'razorpay',
+            payment_status: 'paid',
+          };
+          bag = []; saveBag();
+          renderBag(); window.scrollTo(0, 0);
+        } catch (ex) {
+          fail('Payment could not be verified (' + ex.message + '). If money was deducted, contact us with order ' + data.order_number + ' before paying again.');
+          resetButton();
+        }
+      },
+    });
+    rzp.on('payment.failed', (response) => {
+      if (settled) return;
+      settled = true;
+      const description = response && response.error && response.error.description;
+      fail('Payment failed' + (description ? ': ' + description : '') + '. Your bag is unchanged — try again or choose Cash on delivery.');
+      resetButton();
+    });
+    rzp.open();
   } catch (ex) {
     fail(ex.message);
-    btn.disabled = false; btn.textContent = 'Place COD order';
+    resetButton();
   }
 }
 
