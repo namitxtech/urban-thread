@@ -16,7 +16,8 @@ const SAMPLE = [
 ].map(([name, category, pricePaise], i) => ({
   id: 'sample-' + (i + 1), name, category, pricePaise, compareAtPaise: null,
   description: 'Sample listing — verify supplier details.', badge: '',
-  image: 'https://fgfhkeczgkvwykiolors.supabase.co/storage/v1/object/public/product-images/look-' + (i + 1) + '.webp', isActive: true,
+  image: 'https://fgfhkeczgkvwykiolors.supabase.co/storage/v1/object/public/product-images/look-' + (i + 1) + '.webp',
+  images: ['https://fgfhkeczgkvwykiolors.supabase.co/storage/v1/object/public/product-images/look-' + (i + 1) + '.webp'], isActive: true,
   variants: ['S', 'M', 'L', 'XL'].map((size) => ({ id: 'sample-' + (i + 1) + '-' + size, size, stock: 10 })),
 }));
 
@@ -35,7 +36,13 @@ let recoveryToken = null;
 let customer = loadCustomer(); // {access_token, refresh_token, expires_at, user:{id,email,name}}
 let customerOrders = null;     // null = not loaded yet
 let authMode = 'login';        // 'login' | 'signup'
-let adminCustomers = null;     // null = not loaded / migration not run
+let adminCustomers = null;
+let adminLeads = null;     // null = not loaded / migration not run
+let currentProductId = null;
+let selectedVariantId = null;
+let galleryIndex = 0;
+let checkoutMobile = localStorage.getItem('ut-checkout-mobile') || '';
+let checkoutMobileConfirmed = false;
 
 function load(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } }
 function loadSession() { try { return JSON.parse(sessionStorage.getItem('ut-admin-session')); } catch { return null; } }
@@ -57,7 +64,8 @@ async function init() {
   if (location.hash === '#admin') page = 'admin';
   else if (location.hash === '#cart') page = 'cart';
   else if (location.hash === '#account') page = 'account';
-  history.replaceState({ page }, '', location.pathname + location.hash);
+  else if (location.hash.startsWith('#product/')) { page = 'product'; currentProductId = decodeURIComponent(location.hash.slice(9)); }
+  history.replaceState({ page, productId: currentProductId }, '', location.pathname + location.hash);
   const hash = new URLSearchParams(location.hash.slice(1));
   if (hash.get('access_token') && hash.get('type') === 'invite') {
     recoveryToken = hash.get('access_token');
@@ -102,6 +110,7 @@ async function init() {
   bag = bag.filter((i) => findVariant(i.variantId));
   saveBag();
   render();
+  maybeShowSignupPopup();
 }
 
 function sbHeaders(jwt) {
@@ -137,6 +146,7 @@ function normalize(p, i) {
     id: p.id, slug: p.slug, name: p.name, category: p.category || 'Collection',
     description: p.description || '', pricePaise: p.price_paise,
     compareAtPaise: p.compare_at_paise, badge: p.badge || '',
+    images: (p.images && p.images.length ? p.images : (p.image_url ? [p.image_url] : [])),
     image: p.image_url || (p.images && p.images[0]) || ('https://fgfhkeczgkvwykiolors.supabase.co/storage/v1/object/public/product-images/look-' + (((p.sort_order || i + 1) - 1) % 8 + 1) + '.webp'),
     isActive: p.is_active, sortOrder: p.sort_order || 0, variants,
   };
@@ -150,11 +160,30 @@ function findVariant(variantId) {
 }
 
 function show(p) {
+  closeCartDrawer();
   if (p !== page) history.pushState({ page: p }, '', p === 'admin' ? '#admin' : '#' + p);
   page = p; render(); window.scrollTo(0, 0);
 }
+function showProduct(productId) {
+  closeCartDrawer();
+  currentProductId = productId;
+  const prod = products.find((x) => x.id === productId);
+  const firstInStock = prod && prod.variants.find((v) => v.stock > 0);
+  selectedVariantId = firstInStock ? firstInStock.id : (prod && prod.variants[0] && prod.variants[0].id);
+  galleryIndex = 0;
+  if (page !== 'product') history.pushState({ page: 'product', productId }, '', '#product/' + encodeURIComponent(productId));
+  page = 'product'; render(); window.scrollTo(0, 0);
+}
 window.addEventListener('popstate', (e) => {
-  page = (e.state && e.state.page) || (location.hash === '#admin' ? 'admin' : location.hash === '#cart' ? 'cart' : location.hash === '#account' ? 'account' : 'shop');
+  page = (e.state && e.state.page) || (location.hash === '#admin' ? 'admin' : location.hash === '#cart' ? 'cart' : location.hash === '#account' ? 'account' : location.hash.startsWith('#product/') ? 'product' : 'shop');
+  if (page === 'product') {
+    currentProductId = (e.state && e.state.productId) || decodeURIComponent(location.hash.slice(9));
+    const prod = products.find((x) => x.id === currentProductId);
+    const firstInStock = prod && prod.variants.find((v) => v.stock > 0);
+    selectedVariantId = firstInStock ? firstInStock.id : (prod && prod.variants[0] && prod.variants[0].id);
+    galleryIndex = 0;
+  }
+  closeCartDrawer();
   render(); window.scrollTo(0, 0);
 });
 function render() {
@@ -162,6 +191,7 @@ function render() {
   if (page === 'shop') renderShop();
   else if (page === 'cart') renderBag();
   else if (page === 'account') renderAccount();
+  else if (page === 'product') renderProduct();
   else renderAdmin();
 }
 
@@ -203,9 +233,12 @@ function catalog() {
     .map((p) => {
       const anyStock = p.variants.some((v) => v.stock > 0);
       return `<article class="product">
-      <img src="${esc(p.image)}" alt="${esc(p.name)}" loading="lazy">
+      <div class="flip-wrap" onclick="showProduct('${esc(p.id)}')" title="View ${esc(p.name)}">
+        <img class="flip-front" src="${esc(p.image)}" alt="${esc(p.name)}" loading="lazy">
+        ${(p.images && p.images[1]) ? `<img class="flip-back" src="${esc(p.images[1])}" alt="${esc(p.name)} — another angle" loading="lazy">` : ''}
+      </div>
       <small>${esc(p.category)}${p.badge ? ' · ' + esc(p.badge) : ''}</small>
-      <h3>${esc(p.name)}</h3>
+      <h3 style="cursor:pointer" onclick="showProduct('${esc(p.id)}')">${esc(p.name)}</h3>
       <strong>${money(p.pricePaise)}</strong>${p.compareAtPaise ? `<span class="compare">${money(p.compareAtPaise)}</span>` : ''}
       <p class="muted">${esc(p.description)}</p>
       <div class="sizeqty">
@@ -230,7 +263,211 @@ function addToBag(productId) {
   else bag.push({ variantId, productId, size: found.variant.size, quantity: qty });
   saveBag();
   toast('Added to your bag ✳');
+  openCartDrawer();
 }
+
+
+/* ── Signup popup (name + mobile lead capture, once per visitor) ─────── */
+function maybeShowSignupPopup() {
+  if (page !== 'shop' || customer) return;
+  if (localStorage.getItem('ut-signup-popup-seen')) return;
+  setTimeout(() => {
+    if (page !== 'shop' || $('signup-modal')) return;
+    const wrap = document.createElement('div');
+    wrap.id = 'signup-modal';
+    wrap.className = 'modal-backdrop';
+    wrap.innerHTML = `<div class="modal-card" role="dialog" aria-modal="true" aria-label="Sign up for offers">
+      <button class="modal-close secondary" aria-label="Close" onclick="closeSignupPopup()">✕</button>
+      <p class="modal-brand">URBAN✳THREADS</p>
+      <h2>ENTER YOUR DETAILS</h2>
+      <form onsubmit="submitSignupPopup(event)">
+        <input name="name" required maxlength="120" placeholder="Enter Your Name" autocomplete="name">
+        <div class="phone-row"><span>IN +91</span>
+          <input name="phone" required inputmode="numeric" placeholder="Enter Your Number" autocomplete="tel"></div>
+        <p class="error hidden" id="signup-error"></p>
+        <button>SIGN UP</button>
+      </form>
+      <p class="modal-offers">GET EXCLUSIVE ACCESS TO SPECIAL OFFERS, LAUNCHES &amp; MORE.</p>
+      <p class="muted">Offer valid for a limited time, T&amp;C applied*</p>
+    </div>`;
+    document.body.append(wrap);
+  }, 900);
+}
+function closeSignupPopup() {
+  localStorage.setItem('ut-signup-popup-seen', '1');
+  const el = $('signup-modal');
+  if (el) el.remove();
+}
+async function submitSignupPopup(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const name = String(f.get('name') || '').trim();
+  const phone = String(f.get('phone') || '').replace(/\D/g, '').slice(-10);
+  const err = $('signup-error');
+  if (!name || !/^[6-9]\d{9}$/.test(phone)) {
+    err.textContent = 'Enter your name and a valid 10-digit mobile number.';
+    err.classList.remove('hidden');
+    return;
+  }
+  const lead = { name, phone, source: 'signup_popup', at: new Date().toISOString() };
+  localStorage.setItem('ut-lead', JSON.stringify(lead));
+  localStorage.setItem('ut-checkout-mobile', phone);
+  checkoutMobile = phone;
+  // Save to the leads table when the migration has been run; never block
+  // the visitor if the table is not there yet.
+  if (config && config.supabaseUrl && config.supabaseAnonKey) {
+    try {
+      await fetch(config.supabaseUrl + '/rest/v1/leads', {
+        method: 'POST',
+        headers: { ...sbHeaders(), Prefer: 'return=minimal' },
+        body: JSON.stringify({ name, phone, source: 'signup_popup' }),
+      });
+    } catch { /* lead is kept in localStorage */ }
+  }
+  closeSignupPopup();
+  toast('You are in ✳ Offers unlocked');
+}
+
+/* ── Product detail page ──────────────────────────────────────────────── */
+function productImages(prod) {
+  const imgs = (prod.images && prod.images.length ? prod.images : [prod.image]).filter(Boolean);
+  return imgs.length ? imgs : [prod.image];
+}
+function offersCardsHtml() {
+  return `<h3>Available Offers</h3><div class="offers-row">${TIER_OFFERS.map((t) => `
+    <div class="offer-card"><strong>${money(t.offPaise)} OFF</strong>
+    <span>Orders above ${money(t.thresholdPaise)}</span>
+    <span><span class="offer-code">${esc(t.code)}</span> ⚡ Auto Applied</span></div>`).join('')}
+  </div>`;
+}
+function renderProduct() {
+  const prod = products.find((x) => x.id === currentProductId);
+  if (!prod) { $('app').innerHTML = '<h1>Product not found</h1><button onclick="show(\'shop\')">Back to shop</button>'; return; }
+  if (!selectedVariantId || !prod.variants.some((v) => v.id === selectedVariantId)) {
+    const first = prod.variants.find((v) => v.stock > 0) || prod.variants[0];
+    selectedVariantId = first && first.id;
+  }
+  const imgs = productImages(prod);
+  if (galleryIndex >= imgs.length) galleryIndex = 0;
+  const savePct = prod.compareAtPaise && prod.compareAtPaise > prod.pricePaise
+    ? Math.round((1 - prod.pricePaise / prod.compareAtPaise) * 100) : 0;
+  const anyStock = prod.variants.some((v) => v.stock > 0);
+  $('app').innerHTML = `<button class="secondary" onclick="show('shop')">← Back</button>
+  <div class="pdp">
+    <div class="pdp-gallery">
+      <img class="pdp-main" src="${esc(imgs[galleryIndex])}" alt="${esc(prod.name)}">
+      <div class="pdp-thumbs">${imgs.map((src, i) => `
+        <button type="button" class="pdp-thumb ${i === galleryIndex ? 'active' : ''}" onclick="galleryIndex=${i};renderProduct()" aria-label="View image ${i + 1}">
+          <img src="${esc(src)}" alt=""></button>`).join('')}
+      </div>
+      ${imgs.length === 1 ? '<p class="muted">More angles coming soon.</p>' : ''}
+    </div>
+    <div class="pdp-info">
+      <small class="muted">${esc(prod.category)}${prod.badge ? ' · ' + esc(prod.badge) : ''}</small>
+      <h1>${esc(prod.name)}</h1>
+      <p class="pdp-price"><strong>${money(prod.pricePaise)}</strong>
+        ${prod.compareAtPaise ? `<span class="compare">${money(prod.compareAtPaise)}</span>` : ''}
+        ${savePct ? `<span class="save-badge">Save ${savePct}%</span>` : ''}</p>
+      <p class="muted">${esc(prod.description)}</p>
+      ${offersCardsHtml()}
+      <p><button type="button" class="secondary" onclick="document.getElementById('sizing-chart').classList.toggle('hidden')">📏 Sizing chart</button></p>
+      <div id="sizing-chart" class="hidden">
+        <table class="size-table"><tr><th>Size</th><th>Chest (in)</th><th>Length (in)</th></tr>
+        ${[['S', 38, 26], ['M', 40, 27], ['L', 42, 28], ['XL', 44, 29], ['XXL', 46, 30]]
+          .map(([sz, c, l]) => `<tr><td>${sz}</td><td>${c}</td><td>${l}</td></tr>`).join('')}
+        </table>
+      </div>
+      <p class="muted">Model is 5'8" (172 cm), 70 kg, wearing M size.</p>
+      <h3>Size${selectedVariantId ? ' — ' + esc((prod.variants.find((v) => v.id === selectedVariantId) || {}).size || '') : ''}</h3>
+      <div class="size-row">${prod.variants.map((v) => `
+        <button type="button" class="size-btn ${v.id === selectedVariantId ? 'active' : ''} ${v.stock <= 0 ? 'soldout' : ''}"
+          ${v.stock <= 0 ? 'disabled' : ''} onclick="selectedVariantId='${esc(v.id)}';renderProduct()">${esc(v.size)}</button>`).join('')}
+      </div>
+      <p class="stock-note">${(() => { const v = prod.variants.find((x) => x.id === selectedVariantId); return v && v.stock > 0 && v.stock <= 5 ? 'Only ' + v.stock + ' left in this size' : ''; })()}</p>
+      <label>Quantity <input class="qty" id="pdp-qty" type="number" min="1" max="20" value="1"></label>
+      <div class="pdp-actions">
+        <button ${anyStock ? '' : 'disabled'} onclick="addFromPdp(false)">${anyStock ? 'ADD TO CART' : 'SOLD OUT'}</button>
+        <button class="secondary" ${anyStock ? '' : 'disabled'} onclick="addFromPdp(true)">BUY NOW</button>
+      </div>
+      <p class="muted">Cash on delivery available${razorpayEnabled() ? ' · Pay Online (UPI / cards)' : ''}.</p>
+    </div>
+  </div>`;
+}
+function addFromPdp(buyNow) {
+  const found = findVariant(selectedVariantId);
+  if (!found || found.variant.stock <= 0) { toast('Pick an in-stock size'); return; }
+  const qty = Math.max(1, Math.min(20, Number(($('pdp-qty') || {}).value) || 1));
+  const line = bag.find((i) => i.variantId === selectedVariantId);
+  const next = (line ? line.quantity : 0) + qty;
+  if (next > found.variant.stock) { toast('Only ' + found.variant.stock + ' left in size ' + found.variant.size); return; }
+  if (line) line.quantity = next;
+  else bag.push({ variantId: selectedVariantId, productId: found.product.id, size: found.variant.size, quantity: qty });
+  saveBag();
+  if (buyNow) show('cart');
+  else { toast('Added to your bag ✳'); openCartDrawer(); }
+}
+
+/* ── Cart drawer ──────────────────────────────────────────────────────── */
+function tierProgressHtml(t) {
+  if (!t.subtotal) return '';
+  const maxThreshold = TIER_OFFERS[TIER_OFFERS.length - 1].thresholdPaise;
+  const pct = Math.min(100, Math.round(t.subtotal / maxThreshold * 100));
+  const headline = t.tier.next
+    ? `You're ${money(t.tier.awayPaise)} away from FLAT ${money(t.tier.next.offPaise)} OFF!`
+    : `🎉 FLAT ${money(t.tier.applied.offPaise)} OFF unlocked!`;
+  return `<div class="tier-progress"><strong>${headline}</strong>
+    <div class="tier-bar"><div class="tier-fill" style="width:${pct}%"></div>
+      ${TIER_OFFERS.map((tier) => `<span class="tier-dot ${t.subtotal >= tier.thresholdPaise ? 'hit' : ''}" style="left:${Math.round(tier.thresholdPaise / maxThreshold * 100)}%"></span>`).join('')}
+    </div>
+    <div class="tier-labels">${TIER_OFFERS.map((tier) => `<span>${money(tier.offPaise)} OFF<br><small>above ${money(tier.thresholdPaise)}</small></span>`).join('')}</div>
+  </div>`;
+}
+function openCartDrawer() {
+  let wrap = $('cart-drawer-wrap');
+  if (!wrap) {
+    wrap = document.createElement('div');
+    wrap.id = 'cart-drawer-wrap';
+    document.body.append(wrap);
+  }
+  const lines = bagLines();
+  const t = totals(localStorage.getItem('ut-promo') || '');
+  const savings = lines.reduce((s, i) => s + Math.max(0, (i.product.compareAtPaise || i.product.pricePaise) - i.product.pricePaise) * i.quantity, 0)
+    + t.discount + t.tierDiscount;
+  wrap.innerHTML = `<div class="drawer-backdrop" onclick="closeCartDrawer()"></div>
+  <aside class="cart-drawer" role="dialog" aria-label="Your cart">
+    <div class="drawer-head"><strong>Cart · ${lines.reduce((s, i) => s + i.quantity, 0)} items</strong>
+      <button class="secondary" aria-label="Close cart" onclick="closeCartDrawer()">✕</button></div>
+    ${tierProgressHtml(t)}
+    <div class="drawer-lines">${lines.map((i) => `<div class="bag-line"><img src="${esc(i.product.image)}" alt="">
+      <div class="grow"><strong>${esc(i.product.name)}</strong>
+        <div class="muted">Size ${esc(i.variant.size)} · ${money(i.product.pricePaise)} each</div>
+        <div><button class="secondary qtybtn" onclick="drawerQty('${esc(i.variantId)}',-1)">−</button>
+        <span>${i.quantity}</span>
+        <button class="secondary qtybtn" onclick="drawerQty('${esc(i.variantId)}',1)">+</button></div></div>
+      <div><strong>${money(i.product.pricePaise * i.quantity)}</strong>
+        ${i.product.compareAtPaise ? `<div class="compare">${money(i.product.compareAtPaise * i.quantity)}</div>` : ''}
+        <button class="secondary" onclick="drawerRemove('${esc(i.variantId)}')">REMOVE</button></div>
+    </div>`).join('') || '<p>Your bag is empty.</p>'}</div>
+    ${lines.length ? `<div class="totals">
+      ${savings ? `<div><span>Savings</span><span>−${money(savings)}</span></div>` : ''}
+      ${t.tierDiscount ? `<div><span>Discounts: ${esc(t.tier.applied.code)} auto-applied</span><span>−${money(t.tierDiscount)}</span></div>` : ''}
+      ${t.tierDiscount ? `<div><span>Discounts: ${esc(t.tier.applied.code)} auto-applied</span><span>−${money(t.tierDiscount)}</span></div>` : ''}
+    ${t.discount ? `<div><span>Promo discount</span><span>−${money(t.discount)}</span></div>` : ''}
+      <div><span>Shipping</span><span>${t.shipping ? money(t.shipping) : 'Free'}</span></div>
+      <div class="grand"><span>Subtotal</span><span>${money(t.total)}</span></div>
+    </div>
+    <button class="drawer-buy" onclick="show('cart')">BUY NOW &gt;</button>
+    <button class="secondary drawer-buy" onclick="closeCartDrawer()">Continue shopping</button>` : ''}
+  </aside>`;
+  document.body.classList.add('drawer-open');
+}
+function closeCartDrawer() {
+  const wrap = $('cart-drawer-wrap');
+  if (wrap) wrap.remove();
+  document.body.classList.remove('drawer-open');
+}
+function drawerQty(variantId, delta) { changeQty(variantId, delta); openCartDrawer(); if (page === 'cart') renderBag(); }
+function drawerRemove(variantId) { removeLine(variantId); openCartDrawer(); if (page === 'cart') renderBag(); }
 
 /* ── Bag + checkout (COD, plus Pay Online when the server enables it) ─── */
 function razorpayEnabled() {
@@ -239,8 +476,23 @@ function razorpayEnabled() {
 function bagLines() {
   return bag.map((i) => ({ ...i, ...findVariant(i.variantId) })).filter((i) => i.product);
 }
+// Tier offers, auto-applied (also honoured server-side in create_order —
+// see supabase/migrations/20261220_storefront_offers.sql).
+const TIER_OFFERS = [
+  { thresholdPaise: 259900, offPaise: 15000, code: 'LEVEL1' },
+  { thresholdPaise: 359900, offPaise: 30000, code: 'LEVEL2' },
+  { thresholdPaise: 459900, offPaise: 55000, code: 'LEVEL3' },
+];
+function tierOffer(subtotal) {
+  let best = null;
+  for (const tier of TIER_OFFERS) if (subtotal >= tier.thresholdPaise) best = tier;
+  const next = TIER_OFFERS.find((tier) => subtotal < tier.thresholdPaise) || null;
+  return { applied: best, next, awayPaise: next ? next.thresholdPaise - subtotal : 0 };
+}
 function totals(promoCode) {
   const subtotal = bagLines().reduce((s, i) => s + i.product.pricePaise * i.quantity, 0);
+  const tier = tierOffer(subtotal);
+  const tierDiscount = tier.applied ? Math.min(tier.applied.offPaise, subtotal) : 0;
   let discount = 0;
   const spinPercents = { SPIN5: 5, SPIN10: 10, SPIN15: 15 };
   const code = promoCode ? promoCode.trim().toUpperCase() : '';
@@ -251,8 +503,9 @@ function totals(promoCode) {
   }
   const threshold = settings ? settings.free_shipping_threshold_paise : 199900;
   const fee = settings ? settings.shipping_fee_paise : 9900;
-  const shipping = subtotal === 0 || code === 'FREEDEL' || subtotal - discount >= threshold ? 0 : fee;
-  return { subtotal, discount, shipping, total: subtotal - discount + shipping };
+  const shipping = subtotal === 0 || code === 'FREEDEL' || subtotal - discount - tierDiscount >= threshold ? 0 : fee;
+  const cappedDiscount = Math.min(discount, Math.max(0, subtotal - tierDiscount));
+  return { subtotal, discount: cappedDiscount, tierDiscount, tier, shipping, total: subtotal - cappedDiscount - tierDiscount + shipping };
 }
 
 function renderBag() {
@@ -268,6 +521,7 @@ function renderBag() {
   const lines = bagLines();
   const t = totals($('promo') ? $('promo').value : (localStorage.getItem('ut-promo') || ''));
   $('app').innerHTML = `<h1>Your bag</h1>
+  ${lines.length ? tierProgressHtml(t) : ''}
   ${lines.map((i) => `<div class="bag-line"><img src="${esc(i.product.image)}" alt="">
     <div class="grow"><strong>${esc(i.product.name)}</strong><div class="muted">Size ${esc(i.variant.size)} · ${money(i.product.pricePaise)} each</div></div>
     <button class="secondary qtybtn" onclick="changeQty('${esc(i.variantId)}',-1)">−</button>
@@ -283,15 +537,28 @@ function renderBag() {
     <div class="grand"><span>${razorpayEnabled() ? 'Total' : 'Pay on delivery'}</span><span>${money(t.total)}</span></div>
     <p class="muted">Final total is confirmed by the store when you place the order.</p>
   </div>
-  <form id="checkout" onsubmit="checkout(event)">
+  ${checkoutMobileConfirmed ? '' : `
+  <form id="mobile-step" onsubmit="confirmCheckoutMobile(event)">
+    <h2 style="margin-top:0">Enter mobile number</h2>
+    <p class="muted">Provide your mobile number to continue</p>
+    <label>Mobile number
+      <span class="phone-row"><span>🇮🇳 +91</span>
+      <input name="mobile" required inputmode="numeric" autocomplete="tel"
+        placeholder="10-digit mobile number" value="${esc(checkoutMobile)}"></span></label>
+    <p class="error hidden" id="mobile-error"></p>
+    <button>Continue</button>
+    <p class="muted">No OTP needed right now — we use this number to confirm your order.</p>
+  </form>`}
+  <form id="checkout" onsubmit="checkout(event)" class="${checkoutMobileConfirmed ? '' : 'hidden'}">
     <h2 style="margin-top:0">${razorpayEnabled() ? 'Checkout' : 'Cash on delivery'}</h2>
     ${razorpayEnabled() ? `
     <label class="checkrow"><input type="radio" name="payment_method" value="cod" checked onchange="paymentMethodChanged()"> Cash on delivery</label>
     <label class="checkrow"><input type="radio" name="payment_method" value="razorpay" onchange="paymentMethodChanged()"> Pay Online (UPI / cards)</label>` : ''}
     ${customer ? `<p class="muted">Signed in as ${esc(customer.user.email)} — this order will appear in My orders.</p>`
       : '<p class="muted">Have an account? <a href="#account" onclick="show(\'account\');return false">Log in</a> to track this order.</p>'}
-    <label>Full name<input name="name" required maxlength="120" autocomplete="name" value="${esc(customer ? customer.user.name || '' : '')}"></label>
-    <label>Mobile number (10-digit)<input name="phone" required inputmode="numeric" autocomplete="tel" placeholder="98765 43210"></label>
+    <label>Full name<input name="name" required maxlength="120" autocomplete="name" value="${esc(customer ? customer.user.name || '' : (load('ut-lead', {}) || {}).name || '')}"></label>
+    <label>Mobile number (10-digit)<input name="phone" required inputmode="numeric" autocomplete="tel" placeholder="98765 43210" value="${esc(checkoutMobile)}"></label>
+    <p class="muted">Ordering for ${esc(checkoutMobile)} · <a href="#cart" onclick="checkoutMobileConfirmed=false;renderBag();return false">Change number</a></p>
     <label>Email (${customer ? 'your account email' : 'optional'})<input name="email" type="email" autocomplete="email" value="${esc(customer ? customer.user.email : '')}" ${customer ? 'readonly' : ''}></label>
     <label>Delivery address<textarea name="address" required maxlength="300" autocomplete="street-address"></textarea></label>
     <label>City<input name="city" required maxlength="80" autocomplete="address-level2"></label>
@@ -301,6 +568,20 @@ function renderBag() {
     <p class="error hidden" id="checkout-error"></p>
     <button id="place-order" ${live ? '' : 'disabled'}>${live ? 'Place COD order' : 'Ordering paused — preview catalogue'}</button>
   </form>` : ''}`;
+}
+function confirmCheckoutMobile(e) {
+  e.preventDefault();
+  const phone = String(new FormData(e.target).get('mobile') || '').replace(/\D/g, '').slice(-10);
+  const err = $('mobile-error');
+  if (!/^[6-9]\d{9}$/.test(phone)) {
+    err.textContent = 'Enter a valid 10-digit Indian mobile number.';
+    err.classList.remove('hidden');
+    return;
+  }
+  checkoutMobile = phone;
+  checkoutMobileConfirmed = true;
+  localStorage.setItem('ut-checkout-mobile', phone);
+  renderBag();
 }
 // Re-render totals when promo changes without wiping typed form fields.
 function renderBagKeepForm() {
@@ -319,9 +600,9 @@ function changeQty(variantId, delta) {
   line.quantity += delta;
   if (line.quantity > found.variant.stock) { line.quantity = found.variant.stock; toast('Only ' + found.variant.stock + ' left in that size'); }
   if (line.quantity < 1) bag = bag.filter((i) => i.variantId !== variantId);
-  saveBag(); renderBag();
+  saveBag(); if (page === 'cart') renderBag();
 }
-function removeLine(variantId) { bag = bag.filter((i) => i.variantId !== variantId); saveBag(); renderBag(); }
+function removeLine(variantId) { bag = bag.filter((i) => i.variantId !== variantId); saveBag(); if (page === 'cart') renderBag(); }
 
 function orderButtonLabel(method) {
   return method === 'razorpay' ? 'Pay Online' : 'Place COD order';
@@ -358,7 +639,7 @@ async function checkout(e) {
   if (!/^\d{6}$/.test(pincode)) return fail('Enter a valid 6-digit PIN code.');
   // Pay Online is honoured only when the server says it is configured.
   const method = razorpayEnabled() && f.get('payment_method') === 'razorpay' ? 'razorpay' : 'cod';
-  const customer = {
+  const buyer = {
     name: String(f.get('name')).trim(), phone,
     email: String(f.get('email') || '').trim(),
     address_line: String(f.get('address')).trim(),
@@ -385,7 +666,7 @@ async function checkout(e) {
       body: JSON.stringify({
         payment_method: method === 'razorpay' ? 'razorpay' : 'cod',
         promo_code: String(f.get('promo') || '').trim(),
-        customer,
+        customer: buyer,
         items: bag.map((i) => ({ variant_id: i.variantId, quantity: i.quantity })),
       }),
     });
@@ -406,7 +687,7 @@ async function checkout(e) {
       amount: data.total_paise,
       currency: 'INR',
       order_id: data.razorpay_order_id,
-      prefill: { name: customer.name, contact: customer.phone, email: customer.email },
+      prefill: { name: buyer.name, contact: buyer.phone, email: buyer.email },
       modal: {
         ondismiss: () => {
           if (settled) return;
@@ -761,6 +1042,12 @@ function renderAdmin() {
           <span class="muted">· joined ${new Date(c.created_at).toLocaleDateString('en-IN')}
           · ${theirs.length} order${theirs.length === 1 ? '' : 's'} · ${money(spent)}</span></span></div>`;
       }).join('') || '<p class="muted">No customer accounts yet.</p>'}
+  <h2>Leads (${adminLeads ? adminLeads.length : 0})</h2>
+  ${adminLeads === null
+    ? '<p class="muted">Lead list unavailable — run supabase/migrations/20261220_storefront_offers.sql in Supabase, then Refresh.</p>'
+    : adminLeads.map((l) => `<div class="line"><span class="grow"><strong>${esc(l.name)}</strong> · ${esc(l.phone)}
+        <span class="muted">· ${esc(l.source || '')} · ${new Date(l.created_at).toLocaleDateString('en-IN')}</span></span></div>`).join('')
+      || '<p class="muted">No signup-popup leads yet.</p>'}
   <h2>Orders (${adminOrders.length})</h2>
   <p class="muted">Note: setting an order to “cancelled” here does not restock inventory automatically.</p>
   ${adminOrders.map((o) => `<div class="order-card">
@@ -796,7 +1083,7 @@ async function adminLogin(e) {
   }
 }
 function adminLogout() {
-  session = null; adminProducts = []; adminOrders = []; adminCustomers = null; editId = null;
+  session = null; adminProducts = []; adminOrders = []; adminCustomers = null; adminLeads = null; editId = null;
   sessionStorage.removeItem('ut-admin-session');
   renderAdmin();
 }
@@ -813,6 +1100,9 @@ async function loadAdmin() {
     try {
       adminCustomers = await sbGet('/rest/v1/profiles?select=*&order=created_at.desc&limit=200', session.access_token);
     } catch { adminCustomers = null; }
+    try {
+      adminLeads = await sbGet('/rest/v1/leads?select=*&order=created_at.desc&limit=200', session.access_token);
+    } catch { adminLeads = null; }
     if (page === 'admin') renderAdmin();
   } catch (ex) {
     toast(ex.message + ' — you may need to log in again.');

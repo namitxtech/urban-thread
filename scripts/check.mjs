@@ -15,6 +15,7 @@ const required = [
   'scripts/build.mjs', 'worker/index.ts', 'wrangler.jsonc',
   'supabase/schema.sql', 'supabase/seed.sql',
   'supabase/migrations/20261220_customer_login.sql',
+  'supabase/migrations/20261220_storefront_offers.sql',
   'functions/api/orders.ts', 'functions/api/razorpay/create-order.ts',
   'functions/api/razorpay/verify.ts', 'functions/api/razorpay/webhook.ts',
   '.env.example', '.gitignore', 'README.md',
@@ -36,6 +37,8 @@ for (const needle of [
   'claim_my_orders',
   'orders customer read',
   'public.promo_codes',
+  'public.leads',
+  'v_tier_discount',
 ]) check(`schema contains: ${needle}`, schema.includes(needle));
 
 const envExample = readFileSync(join(root, '.env.example'), 'utf8');
@@ -102,6 +105,24 @@ check('checkout sends customer token to link order',
 check('spin wheel segments + weights configured',
   clientCode.includes('SPIN_SEGMENTS') && clientCode.includes('Free Delivery')
   && clientCode.includes('Better Luck Next Time'));
+check('signup popup lead capture wired',
+  clientCode.includes('maybeShowSignupPopup') && clientCode.includes('/rest/v1/leads')
+  && clientCode.includes('ut-signup-popup-seen'));
+check('cart drawer + tier progress wired',
+  clientCode.includes('openCartDrawer') && clientCode.includes('TIER_OFFERS')
+  && clientCode.includes('away from FLAT'));
+check('product detail page wired',
+  clientCode.includes('renderProduct') && clientCode.includes('Available Offers')
+  && clientCode.includes('ADD TO CART') && clientCode.includes('BUY NOW'));
+check('product card hover flip wired',
+  clientCode.includes('flip-wrap') && clientCode.includes('flip-back') && clientCode.includes('p.images[1]'));
+check('mobile-first checkout step wired',
+  clientCode.includes('confirmCheckoutMobile') && clientCode.includes('Enter mobile number'));
+const offersMigration = readFileSync(join(root, 'supabase/migrations/20261220_storefront_offers.sql'), 'utf8');
+check('offers migration has leads table + server tier discounts',
+  offersMigration.includes('create table if not exists public.leads')
+  && offersMigration.includes('v_tier_discount')
+  && offersMigration.includes('459900'));
 const orderHandler = readFileSync(join(root, 'functions/_lib/orderHandler.ts'), 'utf8');
 check('server verifies customer token and links order',
   orderHandler.includes('/auth/v1/user') && orderHandler.includes('attachCustomerUserId'));

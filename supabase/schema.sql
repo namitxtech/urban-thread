@@ -778,3 +778,184 @@ begin
   );
 end;
 $$;
+
+-- ── Storefront offers (20261220_storefront_offers.sql) ─────────────────────
+-- 1 ── Signup-popup leads ──────────────────────────────────────────────────
+create table if not exists public.leads (
+  id         uuid primary key default gen_random_uuid(),
+  name       text not null check (char_length(name) between 1 and 120),
+  phone      text not null check (phone ~ '^[6-9][0-9]{9}$'),
+  source     text not null default 'signup_popup',
+  created_at timestamptz not null default now()
+);
+create index if not exists leads_created_idx on public.leads (created_at desc);
+alter table public.leads enable row level security;
+
+drop policy if exists "leads public insert" on public.leads;
+create policy "leads public insert" on public.leads
+  for insert with check (
+    char_length(name) between 1 and 120
+    and phone ~ '^[6-9][0-9]{9}$'
+  );
+drop policy if exists "leads admin read" on public.leads;
+create policy "leads admin read" on public.leads
+  for select using (public.is_admin());
+
+grant insert on public.leads to anon, authenticated;
+grant select on public.leads to authenticated;
+
+-- 2 ── Tier offers in create_order ─────────────────────────────────────────
+-- create_order: same as customer-login migration, plus auto tier offers.
+create or replace function public.create_order(
+  p_customer       jsonb,
+  p_items          jsonb,   -- [{"variant_id": uuid, "quantity": int}, ...]
+  p_payment_method text,
+  p_promo_code     text default ''
+)
+returns jsonb
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_settings   public.store_settings%rowtype;
+  v_item       jsonb;
+  v_variant    public.product_variants%rowtype;
+  v_product    public.products%rowtype;
+  v_qty        integer;
+  v_subtotal   integer := 0;
+  v_discount   integer := 0;
+  v_shipping   integer := 0;
+  v_total      integer;
+  v_order      public.orders%rowtype;
+  v_lines      jsonb := '[]'::jsonb;
+  v_promo_percent integer;
+  v_free_shipping boolean := false;
+  v_tier_discount integer := 0;
+begin
+  if p_payment_method not in ('cod', 'razorpay') then
+    raise exception 'invalid_payment_method';
+  end if;
+  if p_items is null or jsonb_typeof(p_items) <> 'array'
+     or jsonb_array_length(p_items) = 0 or jsonb_array_length(p_items) > 30 then
+    raise exception 'invalid_items';
+  end if;
+  if coalesce(p_customer->>'name', '') = ''
+     or coalesce(p_customer->>'phone', '') = ''
+     or coalesce(p_customer->>'address_line', '') = ''
+     or coalesce(p_customer->>'city', '') = ''
+     or coalesce(p_customer->>'pincode', '') = '' then
+    raise exception 'missing_customer_fields';
+  end if;
+
+  select * into v_settings from public.store_settings where id = 1;
+
+  -- Lock every requested variant row first, in a stable order.
+  perform 1
+  from public.product_variants v
+  where v.id in (select (e->>'variant_id')::uuid
+                 from jsonb_array_elements(p_items) e)
+  order by v.id
+  for update;
+
+  for v_item in select * from jsonb_array_elements(p_items)
+  loop
+    v_qty := coalesce((v_item->>'quantity')::integer, 0);
+    if v_qty < 1 or v_qty > 20 then
+      raise exception 'invalid_quantity';
+    end if;
+
+    select * into v_variant from public.product_variants
+    where id = (v_item->>'variant_id')::uuid;
+    if not found then
+      raise exception 'variant_not_found';
+    end if;
+
+    select * into v_product from public.products
+    where id = v_variant.product_id and is_active;
+    if not found then
+      raise exception 'product_unavailable';
+    end if;
+
+    if v_variant.stock < v_qty then
+      raise exception 'insufficient_stock:%', v_product.name;
+    end if;
+
+    update public.product_variants
+    set stock = stock - v_qty
+    where id = v_variant.id;
+
+    v_subtotal := v_subtotal + v_product.price_paise * v_qty;
+    v_lines := v_lines || jsonb_build_object(
+      'product_id', v_product.id,
+      'variant_id', v_variant.id,
+      'product_name', v_product.name,
+      'size', v_variant.size,
+      'unit_price_paise', v_product.price_paise,
+      'quantity', v_qty
+    );
+  end loop;
+
+  -- Spin-the-wheel / campaign codes (public.promo_codes) take precedence
+  -- over the single store_settings promo code.
+  select percent, free_shipping into v_promo_percent, v_free_shipping
+  from public.promo_codes
+  where upper(code) = upper(coalesce(p_promo_code, '')) and is_active;
+  if found then
+    v_discount := floor(v_subtotal * coalesce(v_promo_percent, 0) / 100.0)::integer;
+  elsif upper(coalesce(p_promo_code, '')) = upper(v_settings.promo_code)
+     and v_settings.promo_code <> '' then
+    v_discount := floor(v_subtotal * v_settings.promo_percent / 100.0)::integer;
+  end if;
+
+  -- Tier offers, auto-applied on subtotal (mirrors TIER_OFFERS in site/app.js):
+  -- flat Rs150 off above Rs2599, Rs300 above Rs3599, Rs550 above Rs4599.
+  v_tier_discount := case
+    when v_subtotal >= 459900 then 55000
+    when v_subtotal >= 359900 then 30000
+    when v_subtotal >= 259900 then 15000
+    else 0 end;
+  v_discount := least(v_discount + v_tier_discount, v_subtotal);
+
+  if not coalesce(v_free_shipping, false)
+     and (v_subtotal - v_discount) < v_settings.free_shipping_threshold_paise then
+    v_shipping := v_settings.shipping_fee_paise;
+  end if;
+
+  v_total := v_subtotal - v_discount + v_shipping;
+
+  insert into public.orders (
+    customer_name, customer_phone, customer_email, address_line, city,
+    state, pincode, payment_method, payment_status, status,
+    subtotal_paise, discount_paise, shipping_paise, total_paise, promo_code
+  ) values (
+    p_customer->>'name', p_customer->>'phone',
+    coalesce(p_customer->>'email', ''), p_customer->>'address_line',
+    p_customer->>'city', coalesce(p_customer->>'state', ''),
+    p_customer->>'pincode', p_payment_method,
+    case when p_payment_method = 'cod' then 'cod_pending' else 'pending' end,
+    case when p_payment_method = 'cod' then 'confirmed' else 'pending' end,
+    v_subtotal, v_discount, v_shipping, v_total,
+    case when v_discount > 0 or coalesce(v_free_shipping, false) then upper(p_promo_code) else '' end
+  )
+  returning * into v_order;
+
+  insert into public.order_items
+    (order_id, product_id, variant_id, product_name, size,
+     unit_price_paise, quantity)
+  select v_order.id, (l->>'product_id')::uuid, (l->>'variant_id')::uuid,
+         l->>'product_name', l->>'size',
+         (l->>'unit_price_paise')::integer, (l->>'quantity')::integer
+  from jsonb_array_elements(v_lines) l;
+
+  return jsonb_build_object(
+    'id', v_order.id,
+    'order_number', v_order.order_number,
+    'total_paise', v_order.total_paise,
+    'subtotal_paise', v_order.subtotal_paise,
+    'discount_paise', v_order.discount_paise,
+    'shipping_paise', v_order.shipping_paise,
+    'payment_method', v_order.payment_method,
+    'payment_status', v_order.payment_status,
+    'status', v_order.status
+  );
+end;
+$$;
