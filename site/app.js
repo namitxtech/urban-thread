@@ -146,7 +146,7 @@ function normalize(p, i) {
     id: p.id, slug: p.slug, name: p.name, category: p.category || 'Collection',
     description: p.description || '', pricePaise: p.price_paise,
     compareAtPaise: p.compare_at_paise, badge: p.badge || '',
-    images: (p.images && p.images.length ? p.images : (p.image_url ? [p.image_url] : [])),
+    images: [...new Set([p.image_url, ...(p.images || [])].filter(Boolean))],
     image: p.image_url || (p.images && p.images[0]) || ('https://fgfhkeczgkvwykiolors.supabase.co/storage/v1/object/public/product-images/look-' + (((p.sort_order || i + 1) - 1) % 8 + 1) + '.webp'),
     isActive: p.is_active, sortOrder: p.sort_order || 0, variants,
   };
