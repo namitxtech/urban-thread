@@ -39,6 +39,8 @@ function saveBag() { localStorage.setItem('ut-bag', JSON.stringify(bag)); $('cou
 
 async function init() {
   if (location.hash === '#admin') page = 'admin';
+  else if (location.hash === '#cart') page = 'cart';
+  history.replaceState({ page }, '', location.pathname + location.hash);
   const hash = new URLSearchParams(location.hash.slice(1));
   if (hash.get('access_token') && ['recovery','invite','signup'].includes(hash.get('type'))) {
     recoveryToken = hash.get('access_token');
@@ -113,7 +115,14 @@ function findVariant(variantId) {
   return null;
 }
 
-function show(p) { page = p; render(); window.scrollTo(0, 0); }
+function show(p) {
+  if (p !== page) history.pushState({ page: p }, '', p === 'admin' ? '#admin' : '#' + p);
+  page = p; render(); window.scrollTo(0, 0);
+}
+window.addEventListener('popstate', (e) => {
+  page = (e.state && e.state.page) || (location.hash === '#admin' ? 'admin' : location.hash === '#cart' ? 'cart' : 'shop');
+  render(); window.scrollTo(0, 0);
+});
 function render() {
   $('count').textContent = bag.reduce((s, i) => s + i.quantity, 0);
   if (page === 'shop') renderShop();
