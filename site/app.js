@@ -32,20 +32,52 @@ let adminOrders = [];
 let editId = null;
 let lastOrder = null;
 let recoveryToken = null;
+let customer = loadCustomer(); // {access_token, refresh_token, expires_at, user:{id,email,name}}
+let customerOrders = null;     // null = not loaded yet
+let authMode = 'login';        // 'login' | 'signup'
+let adminCustomers = null;     // null = not loaded / migration not run
 
 function load(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } }
 function loadSession() { try { return JSON.parse(sessionStorage.getItem('ut-admin-session')); } catch { return null; } }
+function loadCustomer() { try { return JSON.parse(localStorage.getItem('ut-customer-session')); } catch { return null; } }
+function saveCustomer() {
+  if (customer) localStorage.setItem('ut-customer-session', JSON.stringify(customer));
+  else localStorage.removeItem('ut-customer-session');
+  renderAccountNav();
+}
+function renderAccountNav() {
+  const btn = $('account-btn');
+  if (!btn) return;
+  btn.textContent = customer ? 'Account' : 'Login';
+  btn.title = customer ? 'Signed in as ' + (customer.user.email || '') : 'Log in or create an account';
+}
 function saveBag() { localStorage.setItem('ut-bag', JSON.stringify(bag)); $('count').textContent = bag.reduce((s, i) => s + i.quantity, 0); }
 
 async function init() {
   if (location.hash === '#admin') page = 'admin';
   else if (location.hash === '#cart') page = 'cart';
+  else if (location.hash === '#account') page = 'account';
   history.replaceState({ page }, '', location.pathname + location.hash);
   const hash = new URLSearchParams(location.hash.slice(1));
-  if (hash.get('access_token') && ['recovery','invite','signup'].includes(hash.get('type'))) {
+  if (hash.get('access_token') && hash.get('type') === 'invite') {
     recoveryToken = hash.get('access_token');
     page = 'admin';
-    history.replaceState(null, '', location.pathname);
+    history.replaceState({ page }, '', location.pathname + '#admin');
+  } else if (hash.get('access_token') && hash.get('type') === 'recovery') {
+    // Password-reset link (customer or admin): set a new password first.
+    recoveryToken = hash.get('access_token');
+    page = 'account';
+    history.replaceState({ page }, '', location.pathname + '#account');
+  } else if (hash.get('access_token') && ['signup', 'magiclink'].includes(hash.get('type'))) {
+    // Email-confirmation link: sign the customer straight in.
+    customer = {
+      access_token: hash.get('access_token'),
+      refresh_token: hash.get('refresh_token'),
+      expires_at: Date.now() + (Number(hash.get('expires_in')) || 3600) * 1000,
+      user: { id: null, email: '', name: '' },
+    };
+    page = 'account';
+    history.replaceState({ page }, '', location.pathname + '#account');
   }
   try {
     const r = await fetch('/api/config');
@@ -64,6 +96,8 @@ async function init() {
       }
     } catch { /* fall through to sample catalogue */ }
   }
+  if (customer && config) await refreshCustomer();
+  renderAccountNav();
   // Drop bag lines that no longer exist in the catalogue being shown.
   bag = bag.filter((i) => findVariant(i.variantId));
   saveBag();
@@ -120,13 +154,14 @@ function show(p) {
   page = p; render(); window.scrollTo(0, 0);
 }
 window.addEventListener('popstate', (e) => {
-  page = (e.state && e.state.page) || (location.hash === '#admin' ? 'admin' : location.hash === '#cart' ? 'cart' : 'shop');
+  page = (e.state && e.state.page) || (location.hash === '#admin' ? 'admin' : location.hash === '#cart' ? 'cart' : location.hash === '#account' ? 'account' : 'shop');
   render(); window.scrollTo(0, 0);
 });
 function render() {
   $('count').textContent = bag.reduce((s, i) => s + i.quantity, 0);
   if (page === 'shop') renderShop();
   else if (page === 'cart') renderBag();
+  else if (page === 'account') renderAccount();
   else renderAdmin();
 }
 
@@ -207,12 +242,16 @@ function bagLines() {
 function totals(promoCode) {
   const subtotal = bagLines().reduce((s, i) => s + i.product.pricePaise * i.quantity, 0);
   let discount = 0;
-  if (settings && promoCode && promoCode.trim().toUpperCase() === String(settings.promo_code || '').toUpperCase()) {
+  const spinPercents = { SPIN5: 5, SPIN10: 10, SPIN15: 15 };
+  const code = promoCode ? promoCode.trim().toUpperCase() : '';
+  if (spinPercents[code]) {
+    discount = Math.round(subtotal * spinPercents[code] / 100);
+  } else if (settings && code && code === String(settings.promo_code || '').toUpperCase()) {
     discount = Math.round(subtotal * (settings.promo_percent || 0) / 100);
   }
   const threshold = settings ? settings.free_shipping_threshold_paise : 199900;
   const fee = settings ? settings.shipping_fee_paise : 9900;
-  const shipping = subtotal === 0 || subtotal - discount >= threshold ? 0 : fee;
+  const shipping = subtotal === 0 || code === 'FREEDEL' || subtotal - discount >= threshold ? 0 : fee;
   return { subtotal, discount, shipping, total: subtotal - discount + shipping };
 }
 
@@ -227,7 +266,7 @@ function renderBag() {
     return;
   }
   const lines = bagLines();
-  const t = totals($('promo') ? $('promo').value : '');
+  const t = totals($('promo') ? $('promo').value : (localStorage.getItem('ut-promo') || ''));
   $('app').innerHTML = `<h1>Your bag</h1>
   ${lines.map((i) => `<div class="bag-line"><img src="${esc(i.product.image)}" alt="">
     <div class="grow"><strong>${esc(i.product.name)}</strong><div class="muted">Size ${esc(i.variant.size)} · ${money(i.product.pricePaise)} each</div></div>
@@ -249,14 +288,16 @@ function renderBag() {
     ${razorpayEnabled() ? `
     <label class="checkrow"><input type="radio" name="payment_method" value="cod" checked onchange="paymentMethodChanged()"> Cash on delivery</label>
     <label class="checkrow"><input type="radio" name="payment_method" value="razorpay" onchange="paymentMethodChanged()"> Pay Online (UPI / cards)</label>` : ''}
-    <label>Full name<input name="name" required maxlength="120" autocomplete="name"></label>
+    ${customer ? `<p class="muted">Signed in as ${esc(customer.user.email)} — this order will appear in My orders.</p>`
+      : '<p class="muted">Have an account? <a href="#account" onclick="show(\'account\');return false">Log in</a> to track this order.</p>'}
+    <label>Full name<input name="name" required maxlength="120" autocomplete="name" value="${esc(customer ? customer.user.name || '' : '')}"></label>
     <label>Mobile number (10-digit)<input name="phone" required inputmode="numeric" autocomplete="tel" placeholder="98765 43210"></label>
-    <label>Email (optional)<input name="email" type="email" autocomplete="email"></label>
+    <label>Email (${customer ? 'your account email' : 'optional'})<input name="email" type="email" autocomplete="email" value="${esc(customer ? customer.user.email : '')}" ${customer ? 'readonly' : ''}></label>
     <label>Delivery address<textarea name="address" required maxlength="300" autocomplete="street-address"></textarea></label>
     <label>City<input name="city" required maxlength="80" autocomplete="address-level2"></label>
     <label>State<input name="state" maxlength="80" autocomplete="address-level1"></label>
     <label>PIN code (6-digit)<input name="pincode" required inputmode="numeric" maxlength="6" autocomplete="postal-code"></label>
-    <label>Promo code (optional)<input id="promo" name="promo" oninput="renderBagKeepForm()"></label>
+    <label>Promo code (optional)<input id="promo" name="promo" value="${esc(localStorage.getItem('ut-promo') || '')}" oninput="renderBagKeepForm()"></label>
     <p class="error hidden" id="checkout-error"></p>
     <button id="place-order" ${live ? '' : 'disabled'}>${live ? 'Place COD order' : 'Ordering paused — preview catalogue'}</button>
   </form>` : ''}`;
@@ -333,9 +374,14 @@ async function checkout(e) {
     // Load the payment script before creating the order, so a script
     // failure never reserves stock or leaves a pending order behind.
     if (method === 'razorpay') await loadRazorpayCheckout();
+    if (customer) await refreshCustomer();
     const r = await fetch('/api/orders', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        // Lets the server link the order to the signed-in account.
+        ...(customer ? { Authorization: 'Bearer ' + customer.access_token } : {}),
+      },
       body: JSON.stringify({
         payment_method: method === 'razorpay' ? 'razorpay' : 'cod',
         promo_code: String(f.get('promo') || '').trim(),
@@ -412,6 +458,247 @@ async function checkout(e) {
   }
 }
 
+/* ── Customer account (Supabase Auth, email + password) ───────────────── */
+function authHeaders(jwt) {
+  return { apikey: config.supabaseAnonKey, Authorization: 'Bearer ' + (jwt || config.supabaseAnonKey), 'Content-Type': 'application/json' };
+}
+async function authPost(path, body, jwt) {
+  const r = await fetch(config.supabaseUrl + path, { method: 'POST', headers: authHeaders(jwt), body: JSON.stringify(body) });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error_description || data.msg || data.message || 'Something went wrong. Please try again.');
+  return data;
+}
+function setCustomerFromAuth(data) {
+  customer = {
+    access_token: data.access_token,
+    refresh_token: data.refresh_token,
+    expires_at: Date.now() + (Number(data.expires_in) || 3600) * 1000,
+    user: {
+      id: data.user && data.user.id,
+      email: (data.user && data.user.email) || '',
+      name: (data.user && data.user.user_metadata && data.user.user_metadata.full_name) || '',
+    },
+  };
+  customerOrders = null;
+  saveCustomer();
+}
+// Keep the session alive across visits; clears it if the refresh fails.
+async function refreshCustomer() {
+  if (!customer || !config) return;
+  try {
+    if (customer.expires_at && Date.now() < customer.expires_at - 60000 && customer.user.id) return;
+    if (customer.refresh_token) {
+      const data = await authPost('/auth/v1/token?grant_type=refresh_token', { refresh_token: customer.refresh_token });
+      setCustomerFromAuth(data);
+    }
+    if (customer && !customer.user.id) {
+      const r = await fetch(config.supabaseUrl + '/auth/v1/user', { headers: authHeaders(customer.access_token) });
+      if (!r.ok) throw new Error('session expired');
+      const user = await r.json();
+      customer.user = { id: user.id, email: user.email || '', name: (user.user_metadata && user.user_metadata.full_name) || '' };
+      saveCustomer();
+    }
+    // Link any past guest orders placed with this confirmed email.
+    try { await sbSend('POST', '/rest/v1/rpc/claim_my_orders', {}, customer.access_token); } catch { /* migration not run yet */ }
+  } catch {
+    customer = null; customerOrders = null; saveCustomer();
+  }
+}
+
+function renderAccount() {
+  if (!config || !config.supabaseUrl || !config.supabaseAnonKey) {
+    $('app').innerHTML = '<h1>Account</h1><div class="notice">Accounts are unavailable until the store is connected.</div>';
+    return;
+  }
+  if (recoveryToken) {
+    $('app').innerHTML = `<h1>Set a new password</h1>
+    <form onsubmit="setCustomerPassword(event)">
+      <label>New password<input id="new-password" type="password" required minlength="8" autocomplete="new-password"></label>
+      <p class="error hidden" id="account-error"></p>
+      <button>Set password</button>
+    </form>`;
+    return;
+  }
+  if (!customer) {
+    const signup = authMode === 'signup';
+    $('app').innerHTML = `<h1>${signup ? 'Create account' : 'Log in'}</h1>
+    <p class="muted">Track your orders and check out faster. Guest checkout still works without an account.</p>
+    <form onsubmit="${signup ? 'customerSignup' : 'customerLogin'}(event)">
+      ${signup ? '<label>Full name<input name="name" required maxlength="120" autocomplete="name"></label>' : ''}
+      <label>Email<input name="email" type="email" required autocomplete="email"></label>
+      <label>Password<input name="password" type="password" required minlength="8" autocomplete="${signup ? 'new-password' : 'current-password'}"></label>
+      <p class="error hidden" id="account-error"></p>
+      <p class="muted hidden" id="account-note"></p>
+      <button>${signup ? 'Create account' : 'Log in'}</button>
+    </form>
+    <p>${signup
+      ? 'Already have an account? <a href="#account" onclick="authMode=\'login\';renderAccount();return false">Log in</a>'
+      : 'New here? <a href="#account" onclick="authMode=\'signup\';renderAccount();return false">Create an account</a> · <a href="#account" onclick="customerForgot();return false">Forgot password?</a>'}</p>
+    ${wheelHtml()}`;
+    return;
+  }
+  $('app').innerHTML = `<h1>My account</h1>
+  <p>Signed in as <strong>${esc(customer.user.name || customer.user.email)}</strong>
+  ${customer.user.name ? '<span class="muted">(' + esc(customer.user.email) + ')</span>' : ''}
+  · <button class="secondary" onclick="customerLogout()">Log out</button></p>
+  <h2>My orders</h2>
+  <div id="my-orders">${customerOrders === null ? '<p class="muted">Loading your orders…</p>' : myOrdersHtml()}</div>
+  ${wheelHtml()}`;
+  if (customerOrders === null) loadMyOrders();
+}
+function myOrdersHtml() {
+  if (!customerOrders.length) {
+    return '<p class="muted">No orders yet on this account. Orders you place while signed in will show up here.</p><button onclick="show(\'shop\')">Start shopping</button>';
+  }
+  return customerOrders.map((o) => `<div class="order-card">
+    <span class="badge">${esc(o.order_number)}</span> <strong>${money(o.total_paise)}</strong>
+    · ${esc(o.payment_method.toUpperCase())} / ${esc(o.payment_status)} · <strong>${esc(o.status)}</strong>
+    <div class="muted">${(o.order_items || []).map((i) => esc(i.product_name) + ' (' + esc(i.size) + ') × ' + i.quantity).join(', ')}</div>
+    <div class="muted">${esc(o.address_line)}, ${esc(o.city)}${o.state ? ', ' + esc(o.state) : ''} — ${esc(o.pincode)}</div>
+    <div class="muted">${new Date(o.created_at).toLocaleString('en-IN')}</div>
+  </div>`).join('');
+}
+async function loadMyOrders() {
+  try {
+    await refreshCustomer();
+    if (!customer) { renderAccount(); return; }
+    customerOrders = await sbGet(
+      '/rest/v1/orders?select=*,order_items(*)&customer_user_id=eq.' + customer.user.id + '&order=created_at.desc&limit=50',
+      customer.access_token);
+  } catch {
+    customerOrders = [];
+  }
+  const el = $('my-orders');
+  if (el && page === 'account') el.innerHTML = myOrdersHtml();
+}
+function accountFail(msg) {
+  const err = $('account-error');
+  if (err) { err.textContent = msg; err.classList.remove('hidden'); }
+  else toast(msg);
+}
+async function customerSignup(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  try {
+    const data = await authPost('/auth/v1/signup', {
+      email: String(f.get('email')).trim(),
+      password: String(f.get('password')),
+      data: { full_name: String(f.get('name') || '').trim() },
+    });
+    if (data.access_token) {
+      setCustomerFromAuth(data);
+      toast('Welcome to Urban Threads ✳');
+      renderAccount();
+    } else {
+      // Email confirmation is on: no session until the link is clicked.
+      authMode = 'login'; renderAccount();
+      const note = $('account-note');
+      if (note) { note.textContent = 'Account created — check your email and click the confirmation link, then log in.'; note.classList.remove('hidden'); }
+    }
+  } catch (ex) { accountFail(ex.message); }
+}
+async function customerLogin(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  try {
+    const data = await authPost('/auth/v1/token?grant_type=password', {
+      email: String(f.get('email')).trim(),
+      password: String(f.get('password')),
+    });
+    if (!data.access_token) throw new Error('Login failed. Check email and password.');
+    setCustomerFromAuth(data);
+    await refreshCustomer();
+    toast('Welcome back ✳');
+    renderAccount();
+  } catch (ex) { accountFail(ex.message); }
+}
+async function customerForgot() {
+  const email = prompt('Enter your account email for a password-reset link:');
+  if (!email) return;
+  try {
+    await authPost('/auth/v1/recover?redirect_to=' + encodeURIComponent(location.origin + location.pathname),
+      { email: email.trim() });
+    toast('If that email has an account, a reset link is on its way.');
+  } catch (ex) { toast(ex.message); }
+}
+async function setCustomerPassword(e) {
+  e.preventDefault();
+  try {
+    await sbSend('PUT', '/auth/v1/user', { password: $('new-password').value }, recoveryToken);
+    recoveryToken = null;
+    toast('Password set — now log in');
+    authMode = 'login';
+    renderAccount();
+  } catch (ex) { accountFail(ex.message); }
+}
+async function customerLogout() {
+  const token = customer && customer.access_token;
+  customer = null; customerOrders = null; saveCustomer();
+  if (token) { try { await authPost('/auth/v1/logout', {}, token); } catch { /* already signed out locally */ } }
+  toast('Logged out');
+  show('shop');
+}
+
+/* ── Spin the wheel (one spin per logged-in user) ─────────────────────── */
+// Weights are percentages of all spins and must add up to 100.
+// Free Delivery is deliberately rare: ~1 in 10 spins.
+const SPIN_SEGMENTS = [
+  { label: 'Free Delivery', code: 'FREEDEL', weight: 10, color: '#171717', text: '#fff' },
+  { label: '10% OFF', code: 'SPIN10', weight: 20, color: '#e9e7e1', text: '#171717' },
+  { label: 'Better Luck Next Time', code: '', weight: 35, color: '#fff', text: '#777' },
+  { label: '15% OFF', code: 'SPIN15', weight: 10, color: '#d8d3c8', text: '#171717' },
+  { label: '5% OFF', code: 'SPIN5', weight: 25, color: '#f3f1ec', text: '#171717' },
+];
+function spinKey() { return 'ut-spin-' + (customer ? (customer.user.id || customer.user.email) : 'guest'); }
+function spinResult() { try { return JSON.parse(localStorage.getItem(spinKey())); } catch { return null; } }
+function wheelHtml() {
+  const seg = 360 / SPIN_SEGMENTS.length;
+  const gradient = SPIN_SEGMENTS.map((x, i) => `${x.color} ${i * seg}deg ${(i + 1) * seg}deg`).join(',');
+  const labels = SPIN_SEGMENTS.map((x, i) =>
+    `<span style="color:${x.text};transform:rotate(${i * seg - 90}deg) translate(18%,-50%)">${esc(x.label)}</span>`).join('');
+  const done = customer ? spinResult() : null;
+  return `<h2>Spin the wheel 🎡</h2>
+  <p class="muted">One spin per account. Win free delivery or up to 15% off.</p>
+  <div class="wheel-wrap">
+    <div class="wheel-pointer">▼</div>
+    <div class="wheel" id="wheel" style="background:conic-gradient(from ${-seg / 2}deg,${gradient})">${labels}</div>
+    <div id="spin-out">${done ? spinResultHtml(done) : ''}</div>
+    ${!customer
+      ? '<button onclick="show(\'account\')">Log in to spin</button>'
+      : done ? '' : '<button id="spin-btn" onclick="spinWheel()">Spin</button>'}
+  </div>`;
+}
+function spinResultHtml(r) {
+  if (!r.code) return '<p class="spin-result">Better luck next time 🍀</p>';
+  return `<p class="spin-result">You won ${esc(r.label)}!</p>
+    <div class="spin-code">${esc(r.code)}</div>
+    <p class="muted">Use this promo code at checkout — it is already saved to your bag.</p>
+    <button class="secondary" onclick="navigator.clipboard&&navigator.clipboard.writeText('${esc(r.code)}');toast('Code copied')">Copy code</button>
+    <button onclick="show('shop')">Shop now</button>`;
+}
+function spinWheel() {
+  if (!customer || spinResult()) return;
+  const btn = $('spin-btn');
+  if (btn) btn.disabled = true;
+  // Weighted pick (weights above), then rotate the wheel to that segment.
+  let roll = Math.random() * SPIN_SEGMENTS.reduce((s, x) => s + x.weight, 0);
+  let index = 0;
+  while (roll >= SPIN_SEGMENTS[index].weight) { roll -= SPIN_SEGMENTS[index].weight; index++; }
+  const seg = 360 / SPIN_SEGMENTS.length;
+  const jitter = (Math.random() * 2 - 1) * (seg / 2 - 8);
+  const wheel = $('wheel');
+  if (wheel) wheel.style.transform = `rotate(${360 * 5 - index * seg + jitter}deg)`;
+  const won = SPIN_SEGMENTS[index];
+  setTimeout(() => {
+    const result = { label: won.label, code: won.code, at: new Date().toISOString() };
+    localStorage.setItem(spinKey(), JSON.stringify(result));
+    if (won.code) localStorage.setItem('ut-promo', won.code);
+    const out = $('spin-out');
+    if (out) out.innerHTML = spinResultHtml(result);
+    if (btn) btn.remove();
+  }, 4700);
+}
+
 /* ── Admin (Supabase Auth + RLS) ──────────────────────────────────────── */
 function renderAdmin() {
   if (!config || !config.supabaseUrl || !config.supabaseAnonKey) {
@@ -462,6 +749,18 @@ function renderAdmin() {
     <button class="secondary" onclick="editId='${esc(x.id)}';renderAdmin();window.scrollTo(0,0)">Edit</button>
     <button class="secondary" onclick="deleteProduct('${esc(x.id)}')">Delete</button></div>`).join('') || '<p class="muted">Loading…</p>'}
   </section></div>
+  <h2>Customers (${adminCustomers ? adminCustomers.length : 0})</h2>
+  ${adminCustomers === null
+    ? '<p class="muted">Customer list unavailable — run supabase/migrations/20261220_customer_login.sql in Supabase, then Refresh.</p>'
+    : adminCustomers.map((c) => {
+        const theirs = adminOrders.filter((o) => o.customer_user_id === c.id
+          || (o.customer_email && c.email && o.customer_email.toLowerCase() === c.email.toLowerCase()));
+        const spent = theirs.filter((o) => o.status !== 'cancelled').reduce((sum, o) => sum + o.total_paise, 0);
+        return `<div class="line"><span class="grow"><strong>${esc(c.full_name || c.email)}</strong>
+          ${c.full_name ? '· ' + esc(c.email) : ''}${c.phone ? ' · ' + esc(c.phone) : ''}
+          <span class="muted">· joined ${new Date(c.created_at).toLocaleDateString('en-IN')}
+          · ${theirs.length} order${theirs.length === 1 ? '' : 's'} · ${money(spent)}</span></span></div>`;
+      }).join('') || '<p class="muted">No customer accounts yet.</p>'}
   <h2>Orders (${adminOrders.length})</h2>
   <p class="muted">Note: setting an order to “cancelled” here does not restock inventory automatically.</p>
   ${adminOrders.map((o) => `<div class="order-card">
@@ -497,7 +796,7 @@ async function adminLogin(e) {
   }
 }
 function adminLogout() {
-  session = null; adminProducts = []; adminOrders = []; editId = null;
+  session = null; adminProducts = []; adminOrders = []; adminCustomers = null; editId = null;
   sessionStorage.removeItem('ut-admin-session');
   renderAdmin();
 }
@@ -510,6 +809,10 @@ async function loadAdmin() {
     ]);
     adminProducts = prods.map(normalize);
     adminOrders = orders;
+    // Customer profiles (needs the customer-login migration; degrade quietly).
+    try {
+      adminCustomers = await sbGet('/rest/v1/profiles?select=*&order=created_at.desc&limit=200', session.access_token);
+    } catch { adminCustomers = null; }
     if (page === 'admin') renderAdmin();
   } catch (ex) {
     toast(ex.message + ' — you may need to log in again.');

@@ -1,5 +1,6 @@
 import { fail, json, requireEnv, type Env } from './env';
 import {
+  attachCustomerUserId,
   attachRazorpayOrderId,
   cancelOrderRpc,
   createOrderRpc,
@@ -106,6 +107,33 @@ export async function handleCreateOrder(
     quantity,
   }));
 
+  // If the customer is signed in, the storefront sends their Supabase
+  // access token. Verify it with Supabase Auth (never trust a user id or
+  // email from the request body) so the order can be linked to the
+  // account and show up under "My orders". An invalid/expired token just
+  // falls back to a normal guest order — checkout must never break.
+  let customerUserId: string | null = null;
+  const authHeader = request.headers.get('authorization') || '';
+  if (authHeader.toLowerCase().startsWith('bearer ') && env.SUPABASE_ANON_KEY) {
+    try {
+      const userRes = await fetch(`${env.SUPABASE_URL}/auth/v1/user`, {
+        headers: {
+          apikey: env.SUPABASE_ANON_KEY,
+          authorization: authHeader,
+        },
+      });
+      if (userRes.ok) {
+        const user = (await userRes.json()) as { id?: string; email?: string };
+        if (user.id && UUID_RE.test(user.id)) {
+          customerUserId = user.id;
+          if (user.email) customer.email = user.email.slice(0, 160);
+        }
+      }
+    } catch {
+      /* guest checkout fallback */
+    }
+  }
+
   let order;
   try {
     order = await createOrderRpc(
@@ -117,6 +145,14 @@ export async function handleCreateOrder(
     );
   } catch (err) {
     return fail(friendlyRpcError(err instanceof Error ? err.message : ''), 409);
+  }
+
+  if (customerUserId) {
+    try {
+      await attachCustomerUserId(env, order.id, customerUserId);
+    } catch {
+      /* migration not run yet — order still placed, just unlinked */
+    }
   }
 
   if (method === 'cod') {

@@ -99,3 +99,30 @@ export async function attachRazorpayOrderId(
     throw new Error('Could not attach Razorpay order id to the order');
   }
 }
+
+/** Link a freshly created order to the signed-in customer (best effort:
+ *  if the customer-login migration has not been run yet, the column does
+ *  not exist and this throws — the caller ignores it so checkout never
+ *  breaks). */
+export async function attachCustomerUserId(
+  env: Env,
+  orderId: string,
+  customerUserId: string,
+): Promise<void> {
+  const res = await fetch(
+    `${env.SUPABASE_URL}/rest/v1/orders?id=eq.${encodeURIComponent(orderId)}`,
+    {
+      method: 'PATCH',
+      headers: {
+        apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+        authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+        'content-type': 'application/json',
+        prefer: 'return=minimal',
+      },
+      body: JSON.stringify({ customer_user_id: customerUserId }),
+    },
+  );
+  if (!res.ok) {
+    throw new Error('Could not link order to customer account');
+  }
+}

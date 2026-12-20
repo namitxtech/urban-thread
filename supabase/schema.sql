@@ -497,3 +497,284 @@ grant insert, update on public.store_settings to authenticated;
 grant select, update on public.orders to authenticated;
 grant select on public.order_items to authenticated;
 grant select on public.admin_users to authenticated;
+
+-- ── Customer login (same as supabase/migrations/20261220_customer_login.sql) ──
+
+create index if not exists orders_customer_user_idx
+  on public.orders (customer_user_id, created_at desc);
+create index if not exists orders_customer_email_idx
+  on public.orders (lower(customer_email));
+
+-- 2 ── Profiles ────────────────────────────────────────────────────────────
+create table if not exists public.profiles (
+  id         uuid primary key references auth.users(id) on delete cascade,
+  email      text not null default '',
+  full_name  text not null default '',
+  phone      text not null default '',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+drop trigger if exists profiles_updated_at on public.profiles;
+create trigger profiles_updated_at before update on public.profiles
+  for each row execute function public.set_updated_at();
+
+-- Auto-create a profile row whenever someone signs up.
+create or replace function public.handle_new_user()
+returns trigger
+language plpgsql security definer set search_path = public
+as $$
+begin
+  insert into public.profiles (id, email, full_name)
+  values (new.id, coalesce(new.email, ''),
+          coalesce(new.raw_user_meta_data->>'full_name', ''))
+  on conflict (id) do update
+    set email = excluded.email,
+        full_name = case when public.profiles.full_name = ''
+                         then excluded.full_name
+                         else public.profiles.full_name end;
+  return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute function public.handle_new_user();
+
+-- Backfill profiles for users who already exist (incl. the admin).
+insert into public.profiles (id, email, full_name, created_at)
+select id, coalesce(email, ''),
+       coalesce(raw_user_meta_data->>'full_name', ''), created_at
+from auth.users
+on conflict (id) do nothing;
+
+-- 3 ── Row Level Security ──────────────────────────────────────────────────
+alter table public.profiles enable row level security;
+
+drop policy if exists "profiles self read" on public.profiles;
+create policy "profiles self read" on public.profiles
+  for select using (id = auth.uid() or public.is_admin());
+drop policy if exists "profiles self insert" on public.profiles;
+create policy "profiles self insert" on public.profiles
+  for insert with check (id = auth.uid());
+drop policy if exists "profiles self update" on public.profiles;
+create policy "profiles self update" on public.profiles
+  for update using (id = auth.uid()) with check (id = auth.uid());
+
+-- Customers read only their own orders (admins keep full access via the
+-- existing "orders admin read" policy — permissive policies OR together).
+drop policy if exists "orders customer read" on public.orders;
+create policy "orders customer read" on public.orders
+  for select using (customer_user_id = auth.uid());
+
+drop policy if exists "order items customer read" on public.order_items;
+create policy "order items customer read" on public.order_items
+  for select using (
+    exists (select 1 from public.orders o
+            where o.id = order_id and o.customer_user_id = auth.uid())
+  );
+
+-- 4 ── Claim past guest orders with the same confirmed email ──────────────
+create or replace function public.claim_my_orders()
+returns integer
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_email text;
+  v_count integer;
+begin
+  if auth.uid() is null then
+    return 0;
+  end if;
+  -- Only claim when the account email is confirmed, so an unverified
+  -- signup with someone else's email cannot take over their orders.
+  select email into v_email
+  from auth.users
+  where id = auth.uid() and email_confirmed_at is not null;
+  if v_email is null or v_email = '' then
+    return 0;
+  end if;
+  update public.orders
+  set customer_user_id = auth.uid()
+  where customer_user_id is null
+    and lower(customer_email) = lower(v_email);
+  get diagnostics v_count = row_count;
+  return v_count;
+end;
+$$;
+
+revoke all on function public.claim_my_orders() from public, anon;
+grant execute on function public.claim_my_orders() to authenticated;
+
+-- Table privileges (RLS policies above still control row access).
+grant select, insert, update on public.profiles to authenticated;
+-- orders/order_items select for authenticated already granted in schema.sql;
+-- repeat here so this migration also works standalone.
+grant select on public.orders, public.order_items to authenticated;
+
+-- 5 ── Spin-the-wheel promo codes ─────────────────────────────────────────
+-- Shared campaign codes the wheel can award. Anyone who knows a code can
+-- use it; per-user single-use codes would need a server-side spin endpoint
+-- (see report). Disable a code by setting is_active = false.
+create table if not exists public.promo_codes (
+  code          text primary key,
+  percent       integer not null default 0 check (percent between 0 and 90),
+  free_shipping boolean not null default false,
+  is_active     boolean not null default true,
+  created_at    timestamptz not null default now()
+);
+alter table public.promo_codes enable row level security;
+-- No public policies: only the service role (order RPC) reads this table.
+insert into public.promo_codes (code, percent, free_shipping) values
+  ('SPIN5', 5, false),
+  ('SPIN10', 10, false),
+  ('SPIN15', 15, false),
+  ('FREEDEL', 0, true)
+on conflict (code) do update
+  set percent = excluded.percent, free_shipping = excluded.free_shipping;
+
+-- create_order: same as schema.sql, plus promo_codes lookup above.
+create or replace function public.create_order(
+  p_customer       jsonb,
+  p_items          jsonb,   -- [{"variant_id": uuid, "quantity": int}, ...]
+  p_payment_method text,
+  p_promo_code     text default ''
+)
+returns jsonb
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_settings   public.store_settings%rowtype;
+  v_item       jsonb;
+  v_variant    public.product_variants%rowtype;
+  v_product    public.products%rowtype;
+  v_qty        integer;
+  v_subtotal   integer := 0;
+  v_discount   integer := 0;
+  v_shipping   integer := 0;
+  v_total      integer;
+  v_order      public.orders%rowtype;
+  v_lines      jsonb := '[]'::jsonb;
+  v_promo_percent integer;
+  v_free_shipping boolean := false;
+begin
+  if p_payment_method not in ('cod', 'razorpay') then
+    raise exception 'invalid_payment_method';
+  end if;
+  if p_items is null or jsonb_typeof(p_items) <> 'array'
+     or jsonb_array_length(p_items) = 0 or jsonb_array_length(p_items) > 30 then
+    raise exception 'invalid_items';
+  end if;
+  if coalesce(p_customer->>'name', '') = ''
+     or coalesce(p_customer->>'phone', '') = ''
+     or coalesce(p_customer->>'address_line', '') = ''
+     or coalesce(p_customer->>'city', '') = ''
+     or coalesce(p_customer->>'pincode', '') = '' then
+    raise exception 'missing_customer_fields';
+  end if;
+
+  select * into v_settings from public.store_settings where id = 1;
+
+  -- Lock every requested variant row first, in a stable order.
+  perform 1
+  from public.product_variants v
+  where v.id in (select (e->>'variant_id')::uuid
+                 from jsonb_array_elements(p_items) e)
+  order by v.id
+  for update;
+
+  for v_item in select * from jsonb_array_elements(p_items)
+  loop
+    v_qty := coalesce((v_item->>'quantity')::integer, 0);
+    if v_qty < 1 or v_qty > 20 then
+      raise exception 'invalid_quantity';
+    end if;
+
+    select * into v_variant from public.product_variants
+    where id = (v_item->>'variant_id')::uuid;
+    if not found then
+      raise exception 'variant_not_found';
+    end if;
+
+    select * into v_product from public.products
+    where id = v_variant.product_id and is_active;
+    if not found then
+      raise exception 'product_unavailable';
+    end if;
+
+    if v_variant.stock < v_qty then
+      raise exception 'insufficient_stock:%', v_product.name;
+    end if;
+
+    update public.product_variants
+    set stock = stock - v_qty
+    where id = v_variant.id;
+
+    v_subtotal := v_subtotal + v_product.price_paise * v_qty;
+    v_lines := v_lines || jsonb_build_object(
+      'product_id', v_product.id,
+      'variant_id', v_variant.id,
+      'product_name', v_product.name,
+      'size', v_variant.size,
+      'unit_price_paise', v_product.price_paise,
+      'quantity', v_qty
+    );
+  end loop;
+
+  -- Spin-the-wheel / campaign codes (public.promo_codes) take precedence
+  -- over the single store_settings promo code.
+  select percent, free_shipping into v_promo_percent, v_free_shipping
+  from public.promo_codes
+  where upper(code) = upper(coalesce(p_promo_code, '')) and is_active;
+  if found then
+    v_discount := floor(v_subtotal * coalesce(v_promo_percent, 0) / 100.0)::integer;
+  elsif upper(coalesce(p_promo_code, '')) = upper(v_settings.promo_code)
+     and v_settings.promo_code <> '' then
+    v_discount := floor(v_subtotal * v_settings.promo_percent / 100.0)::integer;
+  end if;
+
+  if not coalesce(v_free_shipping, false)
+     and (v_subtotal - v_discount) < v_settings.free_shipping_threshold_paise then
+    v_shipping := v_settings.shipping_fee_paise;
+  end if;
+
+  v_total := v_subtotal - v_discount + v_shipping;
+
+  insert into public.orders (
+    customer_name, customer_phone, customer_email, address_line, city,
+    state, pincode, payment_method, payment_status, status,
+    subtotal_paise, discount_paise, shipping_paise, total_paise, promo_code
+  ) values (
+    p_customer->>'name', p_customer->>'phone',
+    coalesce(p_customer->>'email', ''), p_customer->>'address_line',
+    p_customer->>'city', coalesce(p_customer->>'state', ''),
+    p_customer->>'pincode', p_payment_method,
+    case when p_payment_method = 'cod' then 'cod_pending' else 'pending' end,
+    case when p_payment_method = 'cod' then 'confirmed' else 'pending' end,
+    v_subtotal, v_discount, v_shipping, v_total,
+    case when v_discount > 0 or coalesce(v_free_shipping, false) then upper(p_promo_code) else '' end
+  )
+  returning * into v_order;
+
+  insert into public.order_items
+    (order_id, product_id, variant_id, product_name, size,
+     unit_price_paise, quantity)
+  select v_order.id, (l->>'product_id')::uuid, (l->>'variant_id')::uuid,
+         l->>'product_name', l->>'size',
+         (l->>'unit_price_paise')::integer, (l->>'quantity')::integer
+  from jsonb_array_elements(v_lines) l;
+
+  return jsonb_build_object(
+    'id', v_order.id,
+    'order_number', v_order.order_number,
+    'total_paise', v_order.total_paise,
+    'subtotal_paise', v_order.subtotal_paise,
+    'discount_paise', v_order.discount_paise,
+    'shipping_paise', v_order.shipping_paise,
+    'payment_method', v_order.payment_method,
+    'payment_status', v_order.payment_status,
+    'status', v_order.status
+  );
+end;
+$$;

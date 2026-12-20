@@ -14,6 +14,7 @@ const required = [
   'package.json', 'site/index.html', 'site/app.js', 'site/assets/hero.svg',
   'scripts/build.mjs', 'worker/index.ts', 'wrangler.jsonc',
   'supabase/schema.sql', 'supabase/seed.sql',
+  'supabase/migrations/20261220_customer_login.sql',
   'functions/api/orders.ts', 'functions/api/razorpay/create-order.ts',
   'functions/api/razorpay/verify.ts', 'functions/api/razorpay/webhook.ts',
   '.env.example', '.gitignore', 'README.md',
@@ -30,6 +31,11 @@ for (const needle of [
   'revoke all on function public.create_order',
   'admin_users',
   'is_admin()',
+  'customer_user_id',
+  'public.profiles',
+  'claim_my_orders',
+  'orders customer read',
+  'public.promo_codes',
 ]) check(`schema contains: ${needle}`, schema.includes(needle));
 
 const envExample = readFileSync(join(root, '.env.example'), 'utf8');
@@ -84,6 +90,21 @@ check('worker serves GET /api/config with anon key only',
 check('worker exposes razorpayEnabled boolean only, never key values',
   workerCode.includes('razorpayEnabled: Boolean(env.RAZORPAY_KEY_ID && env.RAZORPAY_KEY_SECRET)')
   && !/:\s*env\.RAZORPAY_/.test(workerCode));
+
+check('customer auth signup/login/logout wired',
+  clientCode.includes('/auth/v1/signup')
+  && clientCode.includes('/auth/v1/token?grant_type=password')
+  && clientCode.includes('/auth/v1/logout'));
+check('account page + my orders wired',
+  clientCode.includes('My orders') && clientCode.includes('customer_user_id=eq.'));
+check('checkout sends customer token to link order',
+  clientCode.includes("Authorization: 'Bearer ' + customer.access_token"));
+check('spin wheel segments + weights configured',
+  clientCode.includes('SPIN_SEGMENTS') && clientCode.includes('Free Delivery')
+  && clientCode.includes('Better Luck Next Time'));
+const orderHandler = readFileSync(join(root, 'functions/_lib/orderHandler.ts'), 'utf8');
+check('server verifies customer token and links order',
+  orderHandler.includes('/auth/v1/user') && orderHandler.includes('attachCustomerUserId'));
 
 console.log(failures ? `\n${failures} check(s) FAILED` : '\nAll checks passed');
 process.exit(failures ? 1 : 0);

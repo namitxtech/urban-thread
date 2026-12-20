@@ -23,10 +23,18 @@
 .order-card{border:1px solid var(--line);background:#fff;padding:16px;margin:12px 0}
 .order-card select{margin-left:8px}.badge{display:inline-block;background:#171717;color:#fff;font-size:10px;letter-spacing:.12em;padding:4px 8px;text-transform:uppercase}
 .compare{text-decoration:line-through;color:#999;font-size:14px;margin-left:8px}
+
+.wheel-wrap{display:grid;justify-items:center;gap:16px;margin:24px 0}
+.wheel{position:relative;width:min(320px,80vw);aspect-ratio:1;border-radius:50%;border:6px solid #171717;transition:transform 4.5s cubic-bezier(.12,.8,.08,1)}
+.wheel span{position:absolute;left:50%;top:50%;width:46%;transform-origin:0 0;font-size:12px;font-weight:900;letter-spacing:.06em;text-transform:uppercase;pointer-events:none}
+.wheel-pointer{font-size:28px;line-height:1;margin-bottom:-8px;z-index:1}
+.spin-result{font-size:20px;font-weight:900;text-align:center}
+.spin-code{display:inline-block;border:2px dashed #171717;background:#fff;padding:8px 16px;font-size:22px;letter-spacing:.15em;margin:8px 0}
 </style></head>
 <body>
 <header><strong>URBAN<span>✳</span>THREADS</strong><nav>
 <button class="secondary" onclick="show('shop')">Shop</button>
+<button class="secondary" id="account-btn" onclick="show('account')">Login</button>
 <button onclick="show('cart')">Bag <span id="count">0</span></button>
 </nav></header>
 <main id="app"><p class="muted">Loading the catalogue…</p></main>
