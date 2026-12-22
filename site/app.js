@@ -8,6 +8,29 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const money = (paise) => '₹' + (Number(paise || 0) / 100).toLocaleString('en-IN', { maximumFractionDigits: Number(paise) % 100 ? 2 : 0 });
 
+/* Product imagery: no long-press save/share menu, no drag-out.
+   Scoped to customer-facing product images; admin has no <img> editing. */
+const PROTECTED_IMG = '.flip-wrap img, .pdp-main, .pdp-thumb img, .pdp-sticky img, .bag-line img, .motion-stage img, .motion-strip img';
+document.addEventListener('contextmenu', (e) => {
+  if (e.target.closest && e.target.closest(PROTECTED_IMG)) e.preventDefault();
+});
+document.addEventListener('dragstart', (e) => {
+  if (e.target.closest && e.target.closest(PROTECTED_IMG)) e.preventDefault();
+});
+/* A long press flips the card to the back; releasing it should not also
+   navigate. Normal taps (under 600ms) still open the product. */
+let protectedPressAt = 0;
+document.addEventListener('pointerdown', (e) => {
+  if (e.target.closest && e.target.closest('.flip-wrap, .pdp-thumb')) protectedPressAt = Date.now();
+}, true);
+document.addEventListener('click', (e) => {
+  const held = protectedPressAt && (Date.now() - protectedPressAt > 600);
+  protectedPressAt = 0;
+  if (held && e.target.closest && e.target.closest('.flip-wrap, .pdp-thumb')) {
+    e.preventDefault(); e.stopPropagation();
+  }
+}, true);
+
 const SAMPLE = [
   ['Ivory Zip Hoodie', 'Hoodies', 149900], ['Mono Raglan', 'Long sleeves', 99900],
   ['Sky Zip Hoodie', 'Hoodies', 149900], ['Burgundy Zip Hoodie', 'Hoodies', 149900],
@@ -212,13 +235,13 @@ function renderShop() {
     : 'NEW COLLECTION / EVERYDAY ESSENTIALS / CASH ON DELIVERY / DISCOVER YOUR STYLE /';
   $('app').innerHTML = `
   <div class="hero">
-    <div class="motion-stage" aria-hidden="true">${looks.map((n, i) => `<img src="https://fgfhkeczgkvwykiolors.supabase.co/storage/v1/object/public/product-images/look-${n}.webp" alt="" style="--i:${i}">`).join('')}</div>
+    <div class="motion-stage" aria-hidden="true">${looks.map((n, i) => `<img draggable="false" src="https://fgfhkeczgkvwykiolors.supabase.co/storage/v1/object/public/product-images/look-${n}.webp" alt="" style="--i:${i}">`).join('')}</div>
     <div class="hero-copy"><small>THE COLLECTION / 001</small><h1>The <em>catalogue.</em></h1>
     <p>Everyday essentials. Considered silhouettes. Discover your next favourite fit.</p>
     <button onclick="document.getElementById('drop').scrollIntoView({behavior:'smooth'})">Explore the drop ↗</button></div>
   </div>
   <div class="ticker"><span>${esc(ticker)} ${esc(ticker)}</span></div>
-  <div class="motion-strip" aria-hidden="true"><div class="motion-track">${[...looks, ...looks].map((n) => `<img src="https://fgfhkeczgkvwykiolors.supabase.co/storage/v1/object/public/product-images/look-${n}.webp" alt="">`).join('')}</div></div>
+  <div class="motion-strip" aria-hidden="true"><div class="motion-track">${[...looks, ...looks].map((n) => `<img draggable="false" src="https://fgfhkeczgkvwykiolors.supabase.co/storage/v1/object/public/product-images/look-${n}.webp" alt="">`).join('')}</div></div>
   ${live ? '' : '<div class="notice">Preview catalogue — live products could not be loaded right now, so ordering is paused. Please check back shortly.</div>'}
   <div class="section-head" id="drop"><h2>Shop all</h2><small>EXPLORE THE COLLECTION</small></div>
   <div class="toolbar"><input id="search" placeholder="Search the catalogue" oninput="catalog()">
@@ -255,8 +278,8 @@ function productCardHtml(p) {
   if (sel) cardSize[p.id] = sel.id;
   return `<article class="product">
   <div class="flip-wrap" onclick="showProduct('${esc(p.id)}')" title="View ${esc(p.name)}">
-    <img class="flip-front" src="${esc(p.image)}" alt="${esc(p.name)}" loading="lazy">
-    ${(p.images && p.images[1]) ? `<img class="flip-back" src="${esc(p.images[1])}" alt="${esc(p.name)} — another angle" loading="lazy">` : ''}
+    <img draggable="false" class="flip-front" src="${esc(p.image)}" alt="${esc(p.name)}" loading="lazy">
+    ${(p.images && p.images[1]) ? `<img draggable="false" class="flip-back" src="${esc(p.images[1])}" alt="${esc(p.name)} — another angle" loading="lazy">` : ''}
     ${savePct ? `<span class="card-save">Save ${savePct}%</span>` : ''}
   </div>
   <h3 class="card-name" onclick="showProduct('${esc(p.id)}')">${esc(p.name)}</h3>
@@ -368,17 +391,21 @@ function offersCardsHtml() {
 }
 let pdpTab = 'description';
 const SIZE_CHART = [['XS',36,25,23],['S',38,26,24],['M',40,27,24.5],['L',42,28,25],['XL',44,29,25.5],['XXL',46,30,26]];
-function sizingModalHtml() {
+function sizingModalHtml(prod) {
+  const have = new Set(((prod && prod.variants) || []).map((v) => v.size));
+  const rows = SIZE_CHART.filter(([sz]) => have.has(sz));
+  const shown = rows.length ? rows : SIZE_CHART;
   return `<div id="sizing-modal" class="modal-backdrop hidden" onclick="if(event.target===this)closeSizingChart()">
     <div class="modal-card sizing-card" role="dialog" aria-modal="true" aria-label="Sizing chart">
-      <button class="modal-close secondary" aria-label="Close" onclick="closeSizingChart()">✕</button>
+      <button type="button" class="modal-close secondary" aria-label="Close sizing chart" onclick="closeSizingChart()">✕</button>
       <h2>Sizing chart</h2><p class="muted">Measurements in inches. Between sizes? Size up for a relaxed fit.</p>
       <table class="size-table"><tr><th>Size</th><th>Chest</th><th>Length</th><th>Sleeve</th></tr>
-      ${SIZE_CHART.map(([sz,c,l,sl]) => `<tr><td>${sz}</td><td>${c}</td><td>${l}</td><td>${sl}</td></tr>`).join('')}
+      ${shown.map(([sz,c,l,sl]) => `<tr><td>${sz}</td><td>${c}</td><td>${l}</td><td>${sl}</td></tr>`).join('')}
       </table></div></div>`;
 }
-function openSizingChart(){ const m=$('sizing-modal'); if(m) m.classList.remove('hidden'); }
-function closeSizingChart(){ const m=$('sizing-modal'); if(m) m.classList.add('hidden'); }
+function openSizingChart(){ const m=$('sizing-modal'); if(m){ m.classList.remove('hidden'); document.body.style.overflow='hidden'; } }
+function closeSizingChart(){ const m=$('sizing-modal'); if(m) m.classList.add('hidden'); document.body.style.overflow=''; }
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSizingChart(); });
 function galleryMove(dir){
   const prod = products.find((x) => x.id === currentProductId); if(!prod) return;
   const n = productImages(prod).length;
@@ -386,24 +413,28 @@ function galleryMove(dir){
 }
 function categoryDetails(prod){
   const c = (prod.category||'').toLowerCase();
-  if (c.includes('hood')) return ['Boxy, relaxed fit','Heavyweight fleece, brushed inside','400 GSM placeholder — update in admin'];
-  if (c.includes('tee')||c.includes('t-shirt')) return ['Oversized drop-shoulder fit','Premium cotton jersey','240 GSM placeholder — update in admin'];
-  if (c.includes('jacket')||c.includes('windbreaker')) return ['Relaxed layered fit','Durable outer shell with lining','Fabric placeholder — update in admin'];
-  if (c.includes('bottom')||c.includes('pant')||c.includes('jogger')||c.includes('cargo')) return ['Relaxed tapered fit','Cotton-blend twill / fleece','Fabric placeholder — update in admin'];
-  return ['Relaxed everyday fit','Premium blended fabric','Fabric placeholder — update in admin'];
+  const gsm = ((prod.description||'').match(/(\d+)\s*GSM/i) || [])[1];
+  const weight = gsm ? gsm + ' GSM' : '';
+  if (c.includes('hood')) return ['Boxy, relaxed fit','Heavyweight fleece, brushed inside',weight];
+  if (c.includes('baby')) return ['Fitted, cropped fit','Cotton jersey',weight];
+  if (c.includes('waffle')) return ['Relaxed fit','Textured waffle knit',weight];
+  if (c.includes('tee')||c.includes('t-shirt')||c.includes('raglan')) return ['Relaxed streetwear fit','Premium cotton',weight];
+  if (c.includes('jacket')||c.includes('windbreaker')) return ['Relaxed layered fit','Durable outer shell with lining',weight];
+  if (c.includes('bottom')||c.includes('pant')||c.includes('jogger')||c.includes('cargo')||c.includes('sweatpant')) return ['Relaxed baggy fit','Heavyweight fleece',weight];
+  return ['Relaxed everyday fit','Premium blended fabric',weight];
 }
 function pdpTabsHtml(prod){
   const tabs=[['description','Description'],['details','Details'],['exchange','Exchange Policy']];
   let body='';
   if(pdpTab==='description') body=`<p>${esc(prod.description||'An everyday essential with a considered silhouette, made to be worn on repeat.')}</p>`;
   else if(pdpTab==='details'){ const d=categoryDetails(prod);
-    body=`<ul class="pdp-detail-list"><li><strong>Fit:</strong> ${esc(d[0])}</li><li><strong>Fabric:</strong> ${esc(d[1])}</li><li><strong>Weight:</strong> ${esc(d[2])}</li><li><strong>Care:</strong> Machine wash cold, inside out. Do not iron on print.</li></ul>`; }
+    body=`<ul class="pdp-detail-list"><li><strong>Fit:</strong> ${esc(d[0])}</li><li><strong>Fabric:</strong> ${esc(d[1])}</li>${d[2] ? `<li><strong>Weight:</strong> ${esc(d[2])}</li>` : ''}<li><strong>Care:</strong> Machine wash cold, inside out. Do not iron on print.</li></ul>`; }
   else body=`<p>Size not right? We offer a 7-day size exchange from delivery, subject to the item being unused, unwashed and with tags intact. Message us with your order number and the size you need, and we will arrange the swap. Exchanges are for size only; sale items may be excluded.</p>`;
   return `<div class="pdp-tabs" role="tablist">${tabs.map(([id,label])=>`<button type="button" role="tab" aria-selected="${pdpTab===id}" class="pdp-tab ${pdpTab===id?'active':''}" onclick="pdpTab='${id}';renderProduct()">${label}</button>`).join('')}</div><div class="pdp-tab-body">${body}</div>`;
 }
 function stickyBarHtml(prod, anyStock){
   return `<div id="pdp-sticky" class="pdp-sticky hidden">
-    <img src="${esc(prod.image)}" alt="">
+    <img draggable="false" src="${esc(prod.image)}" alt="">
     <div class="pdp-sticky-info"><strong>${esc(prod.name)}</strong><span>${money2(prod.pricePaise)}</span></div>
     <select aria-label="Size" onchange="selectedVariantId=this.value;renderProduct()">
       ${prod.variants.map((v)=>`<option value="${esc(v.id)}" ${v.id===selectedVariantId?'selected':''} ${v.stock<=0?'disabled':''}>${esc(v.size)}${v.stock<=0?' (sold out)':''}</option>`).join('')}
@@ -440,13 +471,13 @@ function renderProduct() {
   <div class="pdp">
     <div class="pdp-gallery">
       <div class="pdp-stage">
-        <img class="pdp-main" src="${esc(imgs[galleryIndex])}" alt="${esc(prod.name)}">
+        <img draggable="false" class="pdp-main" src="${esc(imgs[galleryIndex])}" alt="${esc(prod.name)}">
         ${imgs.length>1?`<button type="button" class="gallery-arrow prev" aria-label="Previous image" onclick="galleryMove(-1)">‹</button>
         <button type="button" class="gallery-arrow next" aria-label="Next image" onclick="galleryMove(1)">›</button>`:''}
       </div>
       <div class="pdp-thumbs">${imgs.map((src, i) => `
         <button type="button" class="pdp-thumb ${i === galleryIndex ? 'active' : ''}" onclick="galleryIndex=${i};renderProduct()" aria-label="View image ${i + 1}">
-          <img src="${esc(src)}" alt=""></button>`).join('')}
+          <img draggable="false" src="${esc(src)}" alt=""></button>`).join('')}
       </div>
       ${imgs.length === 1 ? '<p class="muted">More angles coming soon.</p>' : ''}
     </div>
@@ -476,7 +507,7 @@ function renderProduct() {
     </div>
   </div>
   ${related.length?`<section class="related"><h2>You may also like</h2><div class="grid related-grid">${related.map(productCardHtml).join('')}</div></section>`:''}
-  ${sizingModalHtml()}
+  ${sizingModalHtml(prod)}
   ${stickyBarHtml(prod, anyStock)}`;
   watchStickyBar();
 }
@@ -525,7 +556,7 @@ function openCartDrawer() {
     <div class="drawer-head"><strong>Cart · ${lines.reduce((s, i) => s + i.quantity, 0)} items</strong>
       <button class="secondary" aria-label="Close cart" onclick="closeCartDrawer()">✕</button></div>
     ${tierProgressHtml(t)}
-    <div class="drawer-lines">${lines.map((i) => `<div class="bag-line"><img src="${esc(i.product.image)}" alt="">
+    <div class="drawer-lines">${lines.map((i) => `<div class="bag-line"><img draggable="false" src="${esc(i.product.image)}" alt="">
       <div class="grow"><strong>${esc(i.product.name)}</strong>
         <div class="muted">Size ${esc(i.variant.size)} · ${money(i.product.pricePaise)} each</div>
         <div><button class="secondary qtybtn" onclick="drawerQty('${esc(i.variantId)}',-1)">−</button>
@@ -609,7 +640,7 @@ function renderBag() {
   const t = totals($('promo') ? $('promo').value : (localStorage.getItem('ut-promo') || ''));
   $('app').innerHTML = `<h1>Your bag</h1>
   ${lines.length ? tierProgressHtml(t) : ''}
-  ${lines.map((i) => `<div class="bag-line"><img src="${esc(i.product.image)}" alt="">
+  ${lines.map((i) => `<div class="bag-line"><img draggable="false" src="${esc(i.product.image)}" alt="">
     <div class="grow"><strong>${esc(i.product.name)}</strong><div class="muted">Size ${esc(i.variant.size)} · ${money(i.product.pricePaise)} each</div></div>
     <button class="secondary qtybtn" onclick="changeQty('${esc(i.variantId)}',-1)">−</button>
     <span>${i.quantity}</span>

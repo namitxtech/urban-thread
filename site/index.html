@@ -175,6 +175,21 @@ main{max-width:1500px;padding:18px 4% 70px}
 .related{max-width:1280px;margin:64px auto 0}
 .related h2{font-size:28px;font-weight:600}
 @media(max-width:760px){.pdp{grid-template-columns:1fr;gap:24px}.pdp-sticky-info span{display:none}.pdp-sticky button{padding:13px 16px}}
+
+/* Product imagery: block long-press save/share callout and selection */
+.flip-wrap,.pdp-stage{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+.flip-wrap img,.pdp-main,.pdp-thumb img,.pdp-sticky img,.bag-line img,.motion-stage img,.motion-strip img,.hero-art{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;-webkit-user-drag:none}
+/* Sizing chart modal: fits phone screens, no horizontal scroll */
+.sizing-card{width:min(560px,calc(100vw - 32px));max-width:560px;max-height:calc(100dvh - 32px);overflow-y:auto;overflow-x:hidden;padding:28px 22px}
+.sizing-card .size-table{width:100%;table-layout:fixed}
+.sizing-card .size-table th,.sizing-card .size-table td{padding:8px 10px;overflow-wrap:break-word}
+.sizing-card .modal-close{min-width:40px;min-height:40px;z-index:1}
+@media(max-width:480px){.sizing-card{padding:24px 14px}.sizing-card .size-table th,.sizing-card .size-table td{padding:7px 6px;font-size:14px}}
+
+/* .hidden must win over later display rules (.modal-backdrop grid,
+   .pdp-sticky flex) or modals auto-open and never close */
+.modal-backdrop.hidden,.pdp-sticky.hidden{display:none}
+.hidden{display:none}
 </style></head>
 <body>
 <div class="announce" aria-label="10 percent off on first order"><div class="announce-track"><span>10% OFF ON FIRST ORDER</span><span>10% OFF ON FIRST ORDER</span><span>10% OFF ON FIRST ORDER</span><span>10% OFF ON FIRST ORDER</span><span>10% OFF ON FIRST ORDER</span><span>10% OFF ON FIRST ORDER</span><span>10% OFF ON FIRST ORDER</span><span>10% OFF ON FIRST ORDER</span></div></div>
