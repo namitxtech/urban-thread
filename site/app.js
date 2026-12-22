@@ -266,6 +266,7 @@ function findVariant(variantId) {
 }
 
 function show(p) {
+  closeMenu();
   closeCartDrawer();
   if (p !== 'cart') lastOrder = null;
   if (p !== page) history.pushState({ page: p }, '', p === 'admin' ? '#admin' : '#' + p);
@@ -273,6 +274,7 @@ function show(p) {
   if (p === 'shop') maybeShowSignupPopup();
 }
 function showProduct(productId) {
+  closeMenu();
   closeCartDrawer();
   const prevProductId = currentProductId;
   currentProductId = productId;
@@ -318,6 +320,124 @@ function toast(msg) {
 }
 
 /* ── Shop ─────────────────────────────────────────────────────────────── */
+
+/* Shop sort/filter state — survives re-renders, shared by toolbar + side menu */
+const shopState = { q: '', category: '', sort: 'featured', price: '', size: '' };
+const PRICE_RANGES = [
+  ['', 'All prices'],
+  ['under-1200', 'Under \u20B91,200'],
+  ['1200-1500', '\u20B91,200 \u2013 \u20B91,500'],
+  ['1500-2000', '\u20B91,500 \u2013 \u20B92,000'],
+  ['above-2000', 'Above \u20B92,000'],
+];
+function priceInRange(paise, range) {
+  if (!range) return true;
+  if (range === 'under-1200') return paise < 120000;
+  if (range === '1200-1500') return paise >= 120000 && paise <= 150000;
+  if (range === '1500-2000') return paise > 150000 && paise <= 200000;
+  if (range === 'above-2000') return paise > 200000;
+  return true;
+}
+const SIZE_ORDER = ['XS', 'S', 'M', 'L', 'XL', 'XXL', 'XXXL'];
+function availableSizes() {
+  const have = new Set();
+  for (const p of products) for (const v of p.variants) if (v.stock > 0) have.add(v.size);
+  return [...have].sort((a, b) => {
+    const ia = SIZE_ORDER.indexOf(a), ib = SIZE_ORDER.indexOf(b);
+    return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib) || a.localeCompare(b);
+  });
+}
+function shopCategories() {
+  const counts = new Map();
+  for (const p of products) if (p.category) counts.set(p.category, (counts.get(p.category) || 0) + 1);
+  return [...counts.entries()];
+}
+function visibleProducts() {
+  const q = shopState.q.trim().toLowerCase();
+  const list = products.filter((p) =>
+    (!q || (p.name + ' ' + p.category + ' ' + p.badge + ' ' + p.description).toLowerCase().includes(q))
+    && (!shopState.category || p.category === shopState.category)
+    && priceInRange(p.pricePaise, shopState.price)
+    && (!shopState.size || p.variants.some((v) => v.size === shopState.size && v.stock > 0)));
+  if (shopState.sort === 'price-low') list.sort((a, b) => a.pricePaise - b.pricePaise);
+  else if (shopState.sort === 'price-high') list.sort((a, b) => b.pricePaise - a.pricePaise);
+  else if (shopState.sort === 'name') list.sort((a, b) => a.name.localeCompare(b.name));
+  return list;
+}
+function filtersActive() {
+  return !!(shopState.q || shopState.category || shopState.price || shopState.size || shopState.sort !== 'featured');
+}
+function setShopSearch(v) { shopState.q = v; catalog(); }
+function setShopCategory(v) { shopState.category = v; catalog(); }
+function setShopSort(v) { shopState.sort = v; catalog(); }
+function setShopPrice(v) { shopState.price = v; catalog(); }
+function setShopSize(v) { shopState.size = v; catalog(); }
+function clearShopFilters() {
+  shopState.q = ''; shopState.category = ''; shopState.sort = 'featured';
+  shopState.price = ''; shopState.size = '';
+  if (page === 'shop') renderShop();
+}
+
+/* ── Side menu (hamburger drawer) ─────────────────────────────────────── */
+function openMenu() {
+  closeCartDrawer();
+  let wrap = $('menu-drawer-wrap');
+  if (!wrap) {
+    wrap = document.createElement('div');
+    wrap.id = 'menu-drawer-wrap';
+    document.body.append(wrap);
+  }
+  const bagCount = bag.reduce((s, i) => s + i.quantity, 0);
+  const cats = shopCategories();
+  wrap.innerHTML = `<div class="drawer-backdrop" onclick="closeMenu()"></div>
+  <aside class="menu-drawer" role="dialog" aria-modal="true" aria-label="Menu">
+    <div class="drawer-head"><strong>URBAN<span class="menu-star">\u2733</span>THREADS</strong>
+      <button class="secondary" aria-label="Close menu" onclick="closeMenu()">\u2715</button></div>
+    <nav class="menu-nav" aria-label="Menu">
+      <button type="button" class="menu-link ${!shopState.category ? 'active' : ''}" onclick="menuGoCategory('')">Shop All <span>${products.length}</span></button>
+      <p class="menu-heading">Collections</p>
+      ${cats.map(([c, n]) => `<button type="button" class="menu-link ${shopState.category === c ? 'active' : ''}" onclick="menuGoCategory('${esc(c)}')">${esc(c)} <span>${n}</span></button>`).join('')}
+      <p class="menu-heading">More</p>
+      <button type="button" class="menu-link" onclick="menuGoOffers()">Offers</button>
+      <button type="button" class="menu-link" onclick="menuGoSearch()">Search</button>
+      <button type="button" class="menu-link" onclick="closeMenu();openCartDrawer()">Bag <span>${bagCount}</span></button>
+      <button type="button" class="menu-link" onclick="closeMenu();show('account')">${customer ? 'Account' : 'Login'}</button>
+    </nav>
+    <p class="menu-foot">Cash on Delivery available</p>
+  </aside>`;
+  document.body.classList.add('drawer-open');
+  const closeBtn = wrap.querySelector('.drawer-head button');
+  if (closeBtn) closeBtn.focus();
+}
+function closeMenu() {
+  const wrap = $('menu-drawer-wrap');
+  if (wrap) wrap.remove();
+  if (!$('cart-drawer-wrap')) document.body.classList.remove('drawer-open');
+}
+function menuGoCategory(c) {
+  shopState.category = c;
+  closeMenu();
+  if (page !== 'shop') show('shop');
+  else renderShop();
+  const drop = $('drop');
+  if (drop) drop.scrollIntoView({ behavior: 'smooth' });
+}
+function menuGoOffers() {
+  closeMenu();
+  if (page !== 'shop') show('shop');
+  const el = $('offers');
+  if (el) el.scrollIntoView({ behavior: 'smooth' });
+}
+function menuGoSearch() {
+  closeMenu();
+  if (page !== 'shop') show('shop');
+  const input = $('search');
+  if (input) { input.scrollIntoView({ behavior: 'smooth', block: 'center' }); input.focus({ preventScroll: true }); }
+}
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { closeMenu(); closeCartDrawer(); }
+});
+
 function renderShop() {
   const looks = [1, 2, 3, 4, 5, 6, 7, 8];
   const ticker = settings && settings.ticker_text && !/VOID/i.test(settings.ticker_text)
@@ -336,9 +456,34 @@ function renderShop() {
     ? '<div class="notice">Loading the catalogue…</div>'
     : '<div class="notice">Preview catalogue — live products could not be loaded right now, so ordering is paused. <button type="button" class="secondary" onclick="retryInit()">Retry</button></div>'}
   <div class="section-head" id="drop"><h2>Shop all</h2><small>EXPLORE THE COLLECTION</small></div>
-  <div class="toolbar"><input id="search" type="search" aria-label="Search products" placeholder="Search the catalogue" oninput="catalog()">
-  <select id="filter" aria-label="Filter by collection" onchange="catalog()"><option value="">All collections</option>${[...new Set(products.map((p) => p.category))].map((c) => `<option>${esc(c)}</option>`).join('')}</select></div>
-  <div class="grid" id="catalog"></div>`;
+  <div class="toolbar">
+    <input id="search" type="search" aria-label="Search products" placeholder="Search the catalogue" value="${esc(shopState.q)}" oninput="setShopSearch(this.value)">
+    <label class="toolbar-field"><span>Collection</span>
+      <select id="filter" aria-label="Filter by collection" onchange="setShopCategory(this.value)">
+        <option value="" ${!shopState.category ? 'selected' : ''}>All collections</option>
+        ${shopCategories().map(([c]) => `<option value="${esc(c)}" ${shopState.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+      </select></label>
+    <label class="toolbar-field"><span>Sort by</span>
+      <select id="sort" aria-label="Sort products" onchange="setShopSort(this.value)">
+        <option value="featured" ${shopState.sort === 'featured' ? 'selected' : ''}>Featured</option>
+        <option value="price-low" ${shopState.sort === 'price-low' ? 'selected' : ''}>Price: Low to High</option>
+        <option value="price-high" ${shopState.sort === 'price-high' ? 'selected' : ''}>Price: High to Low</option>
+        <option value="name" ${shopState.sort === 'name' ? 'selected' : ''}>Name A\u2013Z</option>
+      </select></label>
+    <label class="toolbar-field"><span>Price</span>
+      <select id="price-filter" aria-label="Filter by price" onchange="setShopPrice(this.value)">
+        ${PRICE_RANGES.map(([v, label]) => `<option value="${v}" ${shopState.price === v ? 'selected' : ''}>${label}</option>`).join('')}
+      </select></label>
+    <label class="toolbar-field"><span>Size</span>
+      <select id="size-filter" aria-label="Filter by size available" onchange="setShopSize(this.value)">
+        <option value="" ${!shopState.size ? 'selected' : ''}>All sizes</option>
+        ${availableSizes().map((s) => `<option value="${esc(s)}" ${shopState.size === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}
+      </select></label>
+  </div>
+  <div class="filter-meta"><span id="result-count" role="status"></span>
+    <button type="button" class="secondary clear-filters ${filtersActive() ? '' : 'hidden'}" id="clear-filters" onclick="clearShopFilters()">Clear all filters</button></div>
+  <div class="grid" id="catalog"></div>
+  <div id="offers">${offersCardsHtml()}</div>`;
   catalog();
 }
 
@@ -387,11 +532,18 @@ function productCardHtml(p) {
   </div></article>`;
 }
 function catalog() {
-  const q = $('search').value.trim().toLowerCase(), f = $('filter').value;
-  $('catalog').innerHTML = products
-    .filter((p) => (p.name + ' ' + p.category + ' ' + p.badge + ' ' + p.description).toLowerCase().includes(q) && (!f || p.category === f))
-    .map(productCardHtml).join('')
-    || '<p class="muted">No products found. Try a different search or collection.</p>';
+  const grid = $('catalog');
+  if (!grid) return;
+  const list = visibleProducts();
+  const count = $('result-count');
+  if (count) count.textContent = list.length === products.length
+    ? products.length + ' products'
+    : 'Showing ' + list.length + ' of ' + products.length + ' products';
+  const clear = $('clear-filters');
+  if (clear) clear.classList.toggle('hidden', !filtersActive());
+  grid.innerHTML = list.map(productCardHtml).join('')
+    || `<div class="empty-state"><p>No products match your filters.</p>
+        <button type="button" onclick="clearShopFilters()">Clear all filters</button></div>`;
 }
 function addToBag(productId) {
   lastOrder = null;
