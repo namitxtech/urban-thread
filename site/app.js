@@ -124,7 +124,7 @@ function retryInit() {
    shape-validated; anything malformed is ignored (skeleton shows instead).
    Only render fields are stored — no promo code. Bag sanitisation below
    still runs only against fresh live data, never against this cache. */
-const CATALOGUE_CACHE_KEY = 'ut-catalogue-cache-v1';
+const CATALOGUE_CACHE_KEY = 'ut-catalogue-cache-v2'; // v2: sweatpants waist sizes
 function readCatalogueCache() {
   try {
     const raw = localStorage.getItem(CATALOGUE_CACHE_KEY);
@@ -302,10 +302,17 @@ async function sbSend(method, path, body, jwt, extraHeaders) {
   return data;
 }
 
+function sizeRank(size) {
+  const order = ['XS', 'S', 'M', 'L', 'XL', 'XXL', 'XXXL'];
+  const i = order.indexOf(size);
+  if (i !== -1) return i;
+  const n = Number(size); // waist sizes for lowers: 26, 28, 30…
+  return Number.isFinite(n) ? 100 + n : 999;
+}
 function normalize(p, i) {
   const variants = (p.product_variants || [])
     .map((v) => ({ id: v.id, size: v.size, stock: v.stock }))
-    .sort((a, b) => 'XS S M L XL XXL'.split(' ').indexOf(a.size) - 'XS S M L XL XXL'.split(' ').indexOf(b.size));
+    .sort((a, b) => sizeRank(a.size) - sizeRank(b.size));
   return {
     id: p.id, slug: p.slug, name: p.name, category: p.category || 'Collection',
     description: p.description || '', pricePaise: p.price_paise,
@@ -404,10 +411,7 @@ const SIZE_ORDER = ['XS', 'S', 'M', 'L', 'XL', 'XXL', 'XXXL'];
 function availableSizes() {
   const have = new Set();
   for (const p of products) for (const v of p.variants) if (v.stock > 0) have.add(v.size);
-  return [...have].sort((a, b) => {
-    const ia = SIZE_ORDER.indexOf(a), ib = SIZE_ORDER.indexOf(b);
-    return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib) || a.localeCompare(b);
-  });
+  return [...have].sort((a, b) => sizeRank(a) - sizeRank(b) || a.localeCompare(b));
 }
 function shopCategories() {
   const counts = new Map();
@@ -541,7 +545,7 @@ function renderShop() {
     <label class="toolbar-field"><span>Size</span>
       <select id="size-filter" aria-label="Filter by size available" onchange="setShopSize(this.value)">
         <option value="" ${!shopState.size ? 'selected' : ''}>All sizes</option>
-        ${availableSizes().map((s) => `<option value="${esc(s)}" ${shopState.size === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}
+        ${availableSizes().map((s) => `<option value="${esc(s)}" ${shopState.size === s ? 'selected' : ''}>${/^\d+$/.test(s) ? 'Waist ' + esc(s) : esc(s)}</option>`).join('')}
       </select></label>
   </div>
   <div class="filter-meta"><span id="result-count" role="status"></span>
@@ -562,7 +566,7 @@ function compareAtDisplay(prod) {
 const money2 = (paise) => '₹ ' + (Number(paise || 0) / 100).toLocaleString('en-IN', { minimumFractionDigits: Number(paise) % 100 ? 2 : 0, maximumFractionDigits: 2 });
 let cardSize = {}; // productId -> selected variantId on shop grid
 function defaultVariant(prod) {
-  return prod.variants.find((v) => v.size === 'M' && v.stock > 0)
+  return prod.variants.find((v) => (v.size === 'M' || v.size === '30') && v.stock > 0)
     || prod.variants.find((v) => v.stock > 0) || prod.variants[0];
 }
 function selectCardSize(productId, variantId, el) {
@@ -726,28 +730,52 @@ function gallerySwipe(endX){
   galleryTouchX = null;
   if (Math.abs(dx) > 40) galleryMove(dx < 0 ? 1 : -1);
 }
-const SIZE_CHART = [['XS',36,25,23],['S',38,26,24],['M',40,27,24.5],['L',42,28,25],['XL',44,29,25.5],['XXL',46,30,26]];
+/* Supplier (Unitee) garment measurements in inches, per article type.
+   Cross-checked 2026-12-22 against two resellers of the same articles
+   publishing identical charts (zipper hoodie incl. "XS in Black only",
+   distressed hoodie, raglan waffle); sweatpants waist chart from the
+   same-article listing. Rows are filtered to the product's actual sizes. */
+const SIZE_CHARTS = {
+  zipHoodie: { cols: ['Size', 'Chest', 'Length', 'Shoulder'], rows: [
+    ['XS', 50, 24.5, 23], ['S', 52, 25.5, 24], ['M', 54, 26.5, 25],
+    ['L', 56, 27.5, 26], ['XL', 58, 28, 27]] },
+  distressedHoodie: { cols: ['Size', 'Chest', 'Length', 'Shoulder'], rows: [
+    ['S', 45, 24, 23], ['M', 47, 25, 24], ['L', 49, 26, 25], ['XL', 51, 27, 26]] },
+  waffle: { cols: ['Size', 'Chest', 'Length', 'Shoulder'], rows: [
+    ['S', 44, 23.5, 23], ['M', 46, 24.5, 24], ['L', 48, 25.5, 25], ['XL', 50, 26.5, 26]] },
+  raglanTee: { cols: ['Size', 'Chest', 'Length'], rows: [
+    ['S', 44, 23.5], ['M', 46, 24.5], ['L', 48, 25.5], ['XL', 50, 26.5]] },
+  sweatpants: { cols: ['Waist', 'Length', 'Bottom', 'Thigh'], rows: [
+    ['26', 40, 11, 26], ['28', 40.5, 11.5, 27], ['30', 41, 12, 28],
+    ['32', 41.5, 12.5, 29], ['34', 42, 13, 30], ['36', 42.5, 13.5, 31]] },
+};
+function sizeChartFor(prod) {
+  const cat = ((prod && prod.category) || '').toLowerCase();
+  const name = ((prod && prod.name) || '').toLowerCase();
+  if (cat.includes('bottom') || cat.includes('pant') || cat.includes('jogger') || cat.includes('sweatpant')) return SIZE_CHARTS.sweatpants;
+  if (cat.includes('hood')) return name.includes('distressed') ? SIZE_CHARTS.distressedHoodie : SIZE_CHARTS.zipHoodie;
+  if (cat.includes('waffle')) return SIZE_CHARTS.waffle;
+  if (cat.includes('raglan')) return SIZE_CHARTS.raglanTee;
+  return null; // e.g. baby tees: no verified chart, guidance only
+}
 function sizingModalHtml(prod) {
   const have = new Set(((prod && prod.variants) || []).map((v) => v.size));
-  const rows = SIZE_CHART.filter(([sz]) => have.has(sz));
-  const shown = rows.length ? rows : SIZE_CHART;
-  const cat = ((prod && prod.category) || '').toLowerCase();
-  // The chest/length/sleeve table is wrong for baby tees and bottoms and we
-  // have no verified measurements for them — give fit guidance instead of
-  // misleading numbers.
-  const guidance = cat.includes('baby')
+  const chart = sizeChartFor(prod);
+  const rows = chart ? chart.rows.filter(([sz]) => have.has(sz)) : [];
+  const isBottom = chart === SIZE_CHARTS.sweatpants;
+  const guidance = !rows.length
     ? 'Fitted, cropped fit. Pick your usual size, or size up for a less fitted look.'
-    : (cat.includes('bottom') || cat.includes('pant') || cat.includes('jogger') || cat.includes('sweatpant'))
-      ? 'Baggy fit with an elastic waistband and drawstring. Pick your usual size; between sizes, size up for a more relaxed fit.'
-      : '';
+    : '';
   return `<div id="sizing-modal" class="modal-backdrop hidden" onclick="if(event.target===this)closeSizingChart()">
     <div class="modal-card sizing-card" role="dialog" aria-modal="true" aria-label="Sizing chart">
       <button type="button" class="modal-close secondary" aria-label="Close sizing chart" onclick="closeSizingChart()">✕</button>
       <h2>Sizing chart</h2>
-      ${guidance ? `<p>${guidance}</p><p class="muted">Sizes available: ${shown.map(([sz]) => sz).join(', ')}.</p>`
-        : `<p class="muted">Measurements in inches. Between sizes? Size up for a relaxed fit.</p>
-      <table class="size-table"><tr><th>Size</th><th>Chest</th><th>Length</th><th>Sleeve</th></tr>
-      ${shown.map(([sz,c,l,sl]) => `<tr><td>${sz}</td><td>${c}</td><td>${l}</td><td>${sl}</td></tr>`).join('')}
+      ${guidance ? `<p>${guidance}</p><p class="muted">Sizes available: ${[...have].sort((a, b) => sizeRank(a) - sizeRank(b)).join(', ')}.</p>`
+        : `<p class="muted">${isBottom
+            ? 'Waist sizes in inches. Elastic waistband with drawstring — pick your usual waist size; between sizes, size up for a more relaxed fit.'
+            : 'Garment measurements in inches. Boxy fit — between sizes? Size up for a relaxed fit.'} Size may vary by ±1 inch.</p>
+      <table class="size-table"><tr>${chart.cols.map((c) => `<th>${c}</th>`).join('')}</tr>
+      ${rows.map((r) => `<tr>${r.map((cell) => `<td>${cell}</td>`).join('')}</tr>`).join('')}
       </table>`}
       </div></div>`;
 }
@@ -856,7 +884,7 @@ function renderProduct() {
         ${savePct ? `<span class="save-badge">Save ${savePct}%</span>` : ''}</p>
       <p class="muted pdp-tax">Inclusive of all taxes</p>
       ${offersCardsHtml()}
-      <div class="size-head"><h3>Size - ${esc(selVar ? selVar.size : '')}</h3>
+      <div class="size-head"><h3>${selVar && /^\d+$/.test(selVar.size) ? 'Waist - ' + esc(selVar.size) + '"' : 'Size - ' + esc(selVar ? selVar.size : '')}</h3>
         <button type="button" class="sizing-btn" onclick="openSizingChart()">📏 Sizing chart</button></div>
       ${/baby|bottom|pant|jogger|sweatpant/i.test(prod.category) ? '' : '<p class="muted">Model is 5\'8" (172 cm), 70 kg, wearing M size.</p>'}
       <div class="size-row">${prod.variants.map((v) => `
