@@ -190,6 +190,33 @@ main{max-width:1500px;padding:18px 4% 70px}
    .pdp-sticky flex) or modals auto-open and never close */
 .modal-backdrop.hidden,.pdp-sticky.hidden{display:none}
 .hidden{display:none}
+
+/* Mobile PDP overflow fix: grid items default to min-width:auto, so the
+   nowrap thumbnail row (and the offers row) forced the PDP column wider
+   than the phone screen and the main image rendered hugely zoomed/cropped.
+   Let grid children shrink and give scroll rows their own bounds. */
+html,body{overflow-x:clip}
+img{max-width:100%}
+.pdp{grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr)}
+.pdp>*{min-width:0}
+.pdp-gallery,.pdp-info{min-width:0;max-width:100%}
+.pdp-stage{overflow:hidden;max-width:100%}
+.pdp-main{display:block;width:100%;max-width:100%;height:auto}
+.pdp-thumbs{max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
+.offers-row,.pdp-tabs{max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
+.offer-card{flex:0 0 auto}
+.pdp-info h1{overflow-wrap:break-word}
+.grid>*{min-width:0}
+.product{min-width:0}
+.related{max-width:100%}
+header,nav{min-width:0;max-width:100%}
+nav{flex-wrap:wrap;justify-content:flex-end}
+.announce{max-width:100%}
+.pdp-sticky{max-width:100vw}
+.pdp-sticky img,.pdp-sticky button{flex:none}
+.pdp-sticky select{min-width:0}
+.modal-card{max-width:min(430px,calc(100vw - 32px))}
+@media(max-width:760px){.pdp{grid-template-columns:minmax(0,1fr)}}
 </style></head>
 <body>
 <div class="announce" aria-label="10 percent off on first order"><div class="announce-track"><span>10% OFF ON FIRST ORDER</span><span>10% OFF ON FIRST ORDER</span><span>10% OFF ON FIRST ORDER</span><span>10% OFF ON FIRST ORDER</span><span>10% OFF ON FIRST ORDER</span><span>10% OFF ON FIRST ORDER</span><span>10% OFF ON FIRST ORDER</span><span>10% OFF ON FIRST ORDER</span></div></div>
