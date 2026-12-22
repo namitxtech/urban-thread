@@ -38,7 +38,7 @@ const SAMPLE = [
   ['Ivory Long Sleeve', 'Long sleeves', 99900], ['Crimson Raglan', 'Long sleeves', 99900],
 ].map(([name, category, pricePaise], i) => ({
   id: 'sample-' + (i + 1), name, category, pricePaise, compareAtPaise: null,
-  description: 'Sample listing — verify supplier details.', badge: '',
+  description: 'Sample listing.', badge: '',
   image: 'https://fgfhkeczgkvwykiolors.supabase.co/storage/v1/object/public/product-images/look-' + (i + 1) + '.webp',
   images: ['https://fgfhkeczgkvwykiolors.supabase.co/storage/v1/object/public/product-images/look-' + (i + 1) + '.webp'], isActive: true,
   variants: ['S', 'M', 'L', 'XL'].map((size) => ({ id: 'sample-' + (i + 1) + '-' + size, size, stock: 10 })),
@@ -50,6 +50,7 @@ let settings = null;
 let live = false;
 let page = 'shop';
 let bag = load('ut-bag', []); // [{variantId, productId, size, quantity}]
+if (!Array.isArray(bag)) bag = [];
 let session = loadSession();
 let adminProducts = [];
 let adminOrders = [];
@@ -69,7 +70,19 @@ let checkoutMobileConfirmed = false;
 
 function load(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } }
 function loadSession() { try { return JSON.parse(sessionStorage.getItem('ut-admin-session')); } catch { return null; } }
-function loadCustomer() { try { return JSON.parse(localStorage.getItem('ut-customer-session')); } catch { return null; } }
+function loadCustomer() {
+  try {
+    const c = JSON.parse(localStorage.getItem('ut-customer-session'));
+    return c && c.access_token && c.user ? c : null;
+  } catch { return null; }
+}
+function safeDecode(s) { try { return decodeURIComponent(s); } catch { return s; } }
+function normalizePhone(raw) {
+  let d = String(raw || '').replace(/\D/g, '');
+  if (d.length === 12 && d.startsWith('91')) d = d.slice(2);
+  else if (d.length === 11 && d.startsWith('0')) d = d.slice(1);
+  return d;
+}
 function saveCustomer() {
   if (customer) localStorage.setItem('ut-customer-session', JSON.stringify(customer));
   else localStorage.removeItem('ut-customer-session');
@@ -87,7 +100,7 @@ async function init() {
   if (location.hash === '#admin') page = 'admin';
   else if (location.hash === '#cart') page = 'cart';
   else if (location.hash === '#account') page = 'account';
-  else if (location.hash.startsWith('#product/')) { page = 'product'; currentProductId = decodeURIComponent(location.hash.slice(9)); }
+  else if (location.hash.startsWith('#product/')) { page = 'product'; currentProductId = safeDecode(location.hash.slice(9)); }
   history.replaceState({ page, productId: currentProductId }, '', location.pathname + location.hash);
   const hash = new URLSearchParams(location.hash.slice(1));
   if (hash.get('access_token') && hash.get('type') === 'invite') {
@@ -116,22 +129,42 @@ async function init() {
   } catch { /* preview / static hosting without the worker */ }
   if (config && config.supabaseUrl && config.supabaseAnonKey) {
     try {
-      const [prods, sets] = await Promise.all([
-        sbGet('/rest/v1/products?select=*,product_variants(*)&is_active=eq.true&order=sort_order.asc'),
-        sbGet('/rest/v1/store_settings?select=*&id=eq.1'),
-      ]);
+      const prods = await sbGet('/rest/v1/products?select=*,product_variants(*)&is_active=eq.true&order=sort_order.asc');
+      try {
+        const sets = await sbGet('/rest/v1/store_settings?select=*&id=eq.1');
+        settings = Array.isArray(sets) ? sets[0] : null;
+      } catch { settings = null; }
       if (Array.isArray(prods) && prods.length) {
         products = prods.map(normalize);
-        settings = Array.isArray(sets) ? sets[0] : null;
         live = true;
       }
     } catch { /* fall through to sample catalogue */ }
   }
   if (customer && config) await refreshCustomer();
   renderAccountNav();
-  // Drop bag lines that no longer exist in the catalogue being shown.
-  bag = bag.filter((i) => findVariant(i.variantId));
-  saveBag();
+  // Drop bag lines that no longer exist, and sanitise quantities
+  // (localStorage could hold stale, duplicate or non-numeric values).
+  const cleanBag = new Map();
+  for (const i of Array.isArray(bag) ? bag : []) {
+    const found = i && findVariant(i.variantId);
+    if (!found) continue;
+    const qty = Math.floor(Number(i.quantity));
+    if (!Number.isFinite(qty) || qty < 1) continue;
+    const prev = cleanBag.get(i.variantId);
+    cleanBag.set(i.variantId, {
+      variantId: i.variantId, productId: found.product.id, size: found.variant.size,
+      quantity: Math.min(found.variant.stock, (prev ? prev.quantity : 0) + qty),
+    });
+  }
+  if (live) {
+    bag = [...cleanBag.values()].filter((i) => i.quantity > 0);
+    saveBag();
+  } else {
+    // Catalogue failed to load: keep the stored bag untouched for next visit.
+    bag = bag.filter((i) => i && i.variantId && Number.isFinite(Number(i.quantity)))
+      .map((i) => ({ ...i, quantity: Math.max(1, Math.floor(Number(i.quantity))) }));
+    $('count').textContent = bag.reduce((s, i) => s + i.quantity, 0);
+  }
   render();
   maybeShowSignupPopup();
 }
@@ -170,6 +203,10 @@ function normalize(p, i) {
     description: p.description || '', pricePaise: p.price_paise,
     compareAtPaise: p.compare_at_paise, badge: p.badge || '',
     images: [...new Set([p.image_url, ...(p.images || [])].filter(Boolean))],
+    // Gallery order: flat mockup, model front, model back, rotation, highlights.
+    // image_url = slide 1, images[] = slides 2+, so cards flip model front -> back.
+    cardFront: (p.images && p.images[0]) || p.image_url,
+    cardBack: (p.images && p.images[1]) || null,
     image: p.image_url || (p.images && p.images[0]) || ('https://fgfhkeczgkvwykiolors.supabase.co/storage/v1/object/public/product-images/look-' + (((p.sort_order || i + 1) - 1) % 8 + 1) + '.webp'),
     isActive: p.is_active, sortOrder: p.sort_order || 0, variants,
   };
@@ -184,23 +221,30 @@ function findVariant(variantId) {
 
 function show(p) {
   closeCartDrawer();
+  if (p !== 'cart') lastOrder = null;
   if (p !== page) history.pushState({ page: p }, '', p === 'admin' ? '#admin' : '#' + p);
   page = p; render(); window.scrollTo(0, 0);
+  if (p === 'shop') maybeShowSignupPopup();
 }
 function showProduct(productId) {
   closeCartDrawer();
+  const prevProductId = currentProductId;
   currentProductId = productId;
   const prod = products.find((x) => x.id === productId);
   const dv = prod && defaultVariant(prod);
   selectedVariantId = dv && dv.id;
   galleryIndex = 0;
-  if (page !== 'product') history.pushState({ page: 'product', productId }, '', '#product/' + encodeURIComponent(productId));
+  pdpQty = 1;
+  pdpTab = 'description';
+  if (page !== 'product' || prevProductId !== productId) {
+    history.pushState({ page: 'product', productId }, '', '#product/' + encodeURIComponent(productId));
+  }
   page = 'product'; render(); window.scrollTo(0, 0);
 }
 window.addEventListener('popstate', (e) => {
   page = (e.state && e.state.page) || (location.hash === '#admin' ? 'admin' : location.hash === '#cart' ? 'cart' : location.hash === '#account' ? 'account' : location.hash.startsWith('#product/') ? 'product' : 'shop');
   if (page === 'product') {
-    currentProductId = (e.state && e.state.productId) || decodeURIComponent(location.hash.slice(9));
+    currentProductId = (e.state && e.state.productId) || safeDecode(location.hash.slice(9));
     const prod = products.find((x) => x.id === currentProductId);
     const dv = prod && defaultVariant(prod);
     selectedVariantId = dv && dv.id;
@@ -235,17 +279,17 @@ function renderShop() {
     : 'NEW COLLECTION / EVERYDAY ESSENTIALS / CASH ON DELIVERY / DISCOVER YOUR STYLE /';
   $('app').innerHTML = `
   <div class="hero">
-    <div class="motion-stage" aria-hidden="true">${looks.map((n, i) => `<img draggable="false" src="https://fgfhkeczgkvwykiolors.supabase.co/storage/v1/object/public/product-images/look-${n}.webp" alt="" style="--i:${i}">`).join('')}</div>
+    <div class="motion-stage" aria-hidden="true">${looks.map((n, i) => `<img draggable="false" ${i ? 'loading="lazy"' : ''} src="https://fgfhkeczgkvwykiolors.supabase.co/storage/v1/object/public/product-images/look-${n}.webp" alt="" style="--i:${i}">`).join('')}</div>
     <div class="hero-copy"><small>THE COLLECTION / 001</small><h1>The <em>catalogue.</em></h1>
     <p>Everyday essentials. Considered silhouettes. Discover your next favourite fit.</p>
     <button onclick="document.getElementById('drop').scrollIntoView({behavior:'smooth'})">Explore the drop ↗</button></div>
   </div>
   <div class="ticker"><span>${esc(ticker)} ${esc(ticker)}</span></div>
-  <div class="motion-strip" aria-hidden="true"><div class="motion-track">${[...looks, ...looks].map((n) => `<img draggable="false" src="https://fgfhkeczgkvwykiolors.supabase.co/storage/v1/object/public/product-images/look-${n}.webp" alt="">`).join('')}</div></div>
+  <div class="motion-strip" aria-hidden="true"><div class="motion-track">${[...looks, ...looks].map((n) => `<img draggable="false" loading="lazy" src="https://fgfhkeczgkvwykiolors.supabase.co/storage/v1/object/public/product-images/look-${n}.webp" alt="">`).join('')}</div></div>
   ${live ? '' : '<div class="notice">Preview catalogue — live products could not be loaded right now, so ordering is paused. Please check back shortly.</div>'}
   <div class="section-head" id="drop"><h2>Shop all</h2><small>EXPLORE THE COLLECTION</small></div>
-  <div class="toolbar"><input id="search" placeholder="Search the catalogue" oninput="catalog()">
-  <select id="filter" onchange="catalog()"><option value="">All collections</option>${[...new Set(products.map((p) => p.category))].map((c) => `<option>${esc(c)}</option>`).join('')}</select></div>
+  <div class="toolbar"><input id="search" type="search" aria-label="Search products" placeholder="Search the catalogue" oninput="catalog()">
+  <select id="filter" aria-label="Filter by collection" onchange="catalog()"><option value="">All collections</option>${[...new Set(products.map((p) => p.category))].map((c) => `<option>${esc(c)}</option>`).join('')}</select></div>
   <div class="grid" id="catalog"></div>`;
   catalog();
 }
@@ -258,7 +302,7 @@ function compareAtDisplay(prod) {
   const rupees = prod.pricePaise / 100;
   return (Math.ceil((rupees * 1.35) / 100) * 100 - 1) * 100;
 }
-const money2 = (paise) => '₹ ' + (Number(paise || 0) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const money2 = (paise) => '₹ ' + (Number(paise || 0) / 100).toLocaleString('en-IN', { minimumFractionDigits: Number(paise) % 100 ? 2 : 0, maximumFractionDigits: 2 });
 let cardSize = {}; // productId -> selected variantId on shop grid
 function defaultVariant(prod) {
   return prod.variants.find((v) => v.size === 'M' && v.stock > 0)
@@ -278,11 +322,12 @@ function productCardHtml(p) {
   if (sel) cardSize[p.id] = sel.id;
   return `<article class="product">
   <div class="flip-wrap" onclick="showProduct('${esc(p.id)}')" title="View ${esc(p.name)}">
-    <img draggable="false" class="flip-front" src="${esc(p.image)}" alt="${esc(p.name)}" loading="lazy">
-    ${(p.images && p.images[1]) ? `<img draggable="false" class="flip-back" src="${esc(p.images[1])}" alt="${esc(p.name)} — another angle" loading="lazy">` : ''}
+    <img draggable="false" class="flip-front" src="${esc(p.cardFront || p.image)}" alt="${esc(p.name)}" loading="lazy">
+    ${p.cardBack ? `<img draggable="false" class="flip-back" src="${esc(p.cardBack)}" alt="${esc(p.name)} — back view" loading="lazy">` : ''}
+    ${p.badge ? `<span class="card-badge">${esc(p.badge)}</span>` : ''}
     ${savePct ? `<span class="card-save">Save ${savePct}%</span>` : ''}
   </div>
-  <h3 class="card-name" onclick="showProduct('${esc(p.id)}')">${esc(p.name)}</h3>
+  <h3 class="card-name"><button type="button" class="card-name-btn" onclick="showProduct('${esc(p.id)}')">${esc(p.name)}</button></h3>
   <div class="card-price"><strong>${money2(p.pricePaise)}</strong><span class="compare">${money2(compare)}</span></div>
   <div class="card-sizes">
     ${p.variants.map((v) => `<button type="button" data-variant="${esc(v.id)}"
@@ -294,12 +339,14 @@ function productCardHtml(p) {
   </div></article>`;
 }
 function catalog() {
-  const q = $('search').value.toLowerCase(), f = $('filter').value;
+  const q = $('search').value.trim().toLowerCase(), f = $('filter').value;
   $('catalog').innerHTML = products
-    .filter((p) => (p.name + ' ' + p.description).toLowerCase().includes(q) && (!f || p.category === f))
-    .map(productCardHtml).join('') || 'No products found.';
+    .filter((p) => (p.name + ' ' + p.category + ' ' + p.badge + ' ' + p.description).toLowerCase().includes(q) && (!f || p.category === f))
+    .map(productCardHtml).join('')
+    || '<p class="muted">No products found. Try a different search or collection.</p>';
 }
 function addToBag(productId) {
+  lastOrder = null;
   const prod = products.find((x) => x.id === productId);
   const variantId = cardSize[productId] || (prod && defaultVariant(prod) && defaultVariant(prod).id);
   const qty = 1;
@@ -325,14 +372,15 @@ function maybeShowSignupPopup() {
     const wrap = document.createElement('div');
     wrap.id = 'signup-modal';
     wrap.className = 'modal-backdrop';
+    wrap.onclick = (e) => { if (e.target === wrap) closeSignupPopup(); };
     wrap.innerHTML = `<div class="modal-card" role="dialog" aria-modal="true" aria-label="Sign up for offers">
       <button class="modal-close secondary" aria-label="Close" onclick="closeSignupPopup()">✕</button>
       <p class="modal-brand">URBAN✳THREADS</p>
       <h2>ENTER YOUR DETAILS</h2>
       <form onsubmit="submitSignupPopup(event)">
-        <input name="name" required maxlength="120" placeholder="Enter Your Name" autocomplete="name">
+        <input name="name" required maxlength="120" placeholder="Enter Your Name" autocomplete="name" aria-label="Your name">
         <div class="phone-row"><span>IN +91</span>
-          <input name="phone" required inputmode="numeric" placeholder="Enter Your Number" autocomplete="tel"></div>
+          <input name="phone" required inputmode="numeric" placeholder="Enter Your Number" autocomplete="tel" aria-label="Mobile number"></div>
         <p class="error hidden" id="signup-error"></p>
         <button>SIGN UP</button>
       </form>
@@ -349,13 +397,15 @@ function closeSignupPopup() {
 }
 async function submitSignupPopup(e) {
   e.preventDefault();
+  if (e.target.dataset.busy) return; e.target.dataset.busy = '1';
   const f = new FormData(e.target);
   const name = String(f.get('name') || '').trim();
-  const phone = String(f.get('phone') || '').replace(/\D/g, '').slice(-10);
+  const phone = normalizePhone(f.get('phone'));
   const err = $('signup-error');
   if (!name || !/^[6-9]\d{9}$/.test(phone)) {
     err.textContent = 'Enter your name and a valid 10-digit mobile number.';
     err.classList.remove('hidden');
+    delete e.target.dataset.busy;
     return;
   }
   const lead = { name, phone, source: 'signup_popup', at: new Date().toISOString() };
@@ -366,11 +416,12 @@ async function submitSignupPopup(e) {
   // the visitor if the table is not there yet.
   if (config && config.supabaseUrl && config.supabaseAnonKey) {
     try {
-      await fetch(config.supabaseUrl + '/rest/v1/leads', {
+      const leadRes = await fetch(config.supabaseUrl + '/rest/v1/leads', {
         method: 'POST',
         headers: { ...sbHeaders(), Prefer: 'return=minimal' },
         body: JSON.stringify({ name, phone, source: 'signup_popup' }),
       });
+      if (!leadRes.ok) console.warn('Lead save failed', leadRes.status);
     } catch { /* lead is kept in localStorage */ }
   }
   closeSignupPopup();
@@ -385,27 +436,52 @@ function productImages(prod) {
 function offersCardsHtml() {
   return `<h3 class="offers-title">AVAILABLE OFFERS</h3><div class="offers-row">${TIER_OFFERS.map((t) => `
     <div class="offer-card"><strong>FLAT ${money(t.offPaise)} OFF</strong>
-    <span>on orders above ${money(t.thresholdPaise)}</span>
+    <span>on orders of ${money(t.thresholdPaise)} or more</span>
     <span><span class="offer-code">${esc(t.code)}</span> ⚡ Auto Applied</span></div>`).join('')}
   </div>`;
 }
 let pdpTab = 'description';
+let pdpQty = 1;
+let galleryTouchX = null;
+function gallerySwipe(endX){
+  if (galleryTouchX === null) return;
+  const dx = endX - galleryTouchX;
+  galleryTouchX = null;
+  if (Math.abs(dx) > 40) galleryMove(dx < 0 ? 1 : -1);
+}
 const SIZE_CHART = [['XS',36,25,23],['S',38,26,24],['M',40,27,24.5],['L',42,28,25],['XL',44,29,25.5],['XXL',46,30,26]];
 function sizingModalHtml(prod) {
   const have = new Set(((prod && prod.variants) || []).map((v) => v.size));
   const rows = SIZE_CHART.filter(([sz]) => have.has(sz));
   const shown = rows.length ? rows : SIZE_CHART;
+  const cat = ((prod && prod.category) || '').toLowerCase();
+  // The chest/length/sleeve table is wrong for baby tees and bottoms and we
+  // have no verified measurements for them — give fit guidance instead of
+  // misleading numbers.
+  const guidance = cat.includes('baby')
+    ? 'Fitted, cropped fit. Pick your usual size, or size up for a less fitted look.'
+    : (cat.includes('bottom') || cat.includes('pant') || cat.includes('jogger') || cat.includes('sweatpant'))
+      ? 'Baggy fit with an elastic waistband and drawstring. Pick your usual size; between sizes, size up for a more relaxed fit.'
+      : '';
   return `<div id="sizing-modal" class="modal-backdrop hidden" onclick="if(event.target===this)closeSizingChart()">
     <div class="modal-card sizing-card" role="dialog" aria-modal="true" aria-label="Sizing chart">
       <button type="button" class="modal-close secondary" aria-label="Close sizing chart" onclick="closeSizingChart()">✕</button>
-      <h2>Sizing chart</h2><p class="muted">Measurements in inches. Between sizes? Size up for a relaxed fit.</p>
+      <h2>Sizing chart</h2>
+      ${guidance ? `<p>${guidance}</p><p class="muted">Sizes available: ${shown.map(([sz]) => sz).join(', ')}.</p>`
+        : `<p class="muted">Measurements in inches. Between sizes? Size up for a relaxed fit.</p>
       <table class="size-table"><tr><th>Size</th><th>Chest</th><th>Length</th><th>Sleeve</th></tr>
       ${shown.map(([sz,c,l,sl]) => `<tr><td>${sz}</td><td>${c}</td><td>${l}</td><td>${sl}</td></tr>`).join('')}
-      </table></div></div>`;
+      </table>`}
+      </div></div>`;
 }
 function openSizingChart(){ const m=$('sizing-modal'); if(m){ m.classList.remove('hidden'); document.body.style.overflow='hidden'; } }
 function closeSizingChart(){ const m=$('sizing-modal'); if(m) m.classList.add('hidden'); document.body.style.overflow=''; }
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSizingChart(); });
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  closeSizingChart();
+  if ($('signup-modal')) closeSignupPopup();
+  closeCartDrawer();
+});
 function galleryMove(dir){
   const prod = products.find((x) => x.id === currentProductId); if(!prod) return;
   const n = productImages(prod).length;
@@ -445,6 +521,7 @@ function stickyBarHtml(prod, anyStock){
 function removeStickyBar(){ const b=$('pdp-sticky'); if(b) b.remove(); if(window.__pdpScroll){removeEventListener('scroll',window.__pdpScroll);window.__pdpScroll=null;} }
 function watchStickyBar(){
   if(window.__pdpScroll) removeEventListener('scroll',window.__pdpScroll);
+  window.__pdpScroll=null;
   window.__pdpScroll=()=>{
     const bar=$('pdp-sticky'), box=$('pdp-buybox');
     if(!bar||!box||page!=='product'){ if(bar) bar.classList.add('hidden'); return; }
@@ -470,14 +547,14 @@ function renderProduct() {
   $('app').innerHTML = `<button class="secondary" onclick="show('shop')">← Back</button>
   <div class="pdp">
     <div class="pdp-gallery">
-      <div class="pdp-stage">
-        <img draggable="false" class="pdp-main" src="${esc(imgs[galleryIndex])}" alt="${esc(prod.name)}">
+      <div class="pdp-stage" ontouchstart="galleryTouchX=event.changedTouches[0].clientX" ontouchend="gallerySwipe(event.changedTouches[0].clientX)">
+        <img draggable="false" class="pdp-main" src="${esc(imgs[galleryIndex])}" alt="${esc(prod.name)} — view ${galleryIndex + 1} of ${imgs.length}">
         ${imgs.length>1?`<button type="button" class="gallery-arrow prev" aria-label="Previous image" onclick="galleryMove(-1)">‹</button>
         <button type="button" class="gallery-arrow next" aria-label="Next image" onclick="galleryMove(1)">›</button>`:''}
       </div>
       <div class="pdp-thumbs">${imgs.map((src, i) => `
         <button type="button" class="pdp-thumb ${i === galleryIndex ? 'active' : ''}" onclick="galleryIndex=${i};renderProduct()" aria-label="View image ${i + 1}">
-          <img draggable="false" src="${esc(src)}" alt=""></button>`).join('')}
+          <img draggable="false" loading="lazy" src="${esc(src)}" alt=""></button>`).join('')}
       </div>
       ${imgs.length === 1 ? '<p class="muted">More angles coming soon.</p>' : ''}
     </div>
@@ -491,13 +568,13 @@ function renderProduct() {
       ${offersCardsHtml()}
       <div class="size-head"><h3>Size - ${esc(selVar ? selVar.size : '')}</h3>
         <button type="button" class="sizing-btn" onclick="openSizingChart()">📏 Sizing chart</button></div>
-      <p class="muted">Model is 5'8" (172 cm), 70 kg, wearing M size.</p>
+      ${/baby|bottom|pant|jogger|sweatpant/i.test(prod.category) ? '' : '<p class="muted">Model is 5\'8" (172 cm), 70 kg, wearing M size.</p>'}
       <div class="size-row">${prod.variants.map((v) => `
-        <button type="button" class="size-pill pdp-size ${v.id === selectedVariantId ? 'active' : ''} ${v.stock <= 0 ? 'soldout' : ''}"
+        <button type="button" class="size-pill pdp-size ${v.id === selectedVariantId ? 'active' : ''} ${v.stock <= 0 ? 'soldout' : ''}" aria-pressed="${v.id === selectedVariantId}"
           ${v.stock <= 0 ? 'disabled' : ''} onclick="selectedVariantId='${esc(v.id)}';renderProduct()">${esc(v.size)}</button>`).join('')}
       </div>
       <p class="stock-note">${selVar && selVar.stock > 0 && selVar.stock <= 5 ? 'Only ' + selVar.stock + ' left in this size' : ''}</p>
-      <label class="pdp-qty-row">Quantity <input class="qty" id="pdp-qty" type="number" min="1" max="20" value="1"></label>
+      <label class="pdp-qty-row">Quantity <input class="qty" id="pdp-qty" type="number" min="1" max="20" value="${pdpQty}" onchange="pdpQty=Math.max(1,Math.min(20,Number(this.value)||1))"></label>
       <div class="pdp-actions">
         <button class="pdp-add" ${anyStock ? '' : 'disabled'} onclick="addFromPdp(false)">${anyStock ? 'ADD TO CART' : 'SOLD OUT'}</button>
         <button class="secondary" ${anyStock ? '' : 'disabled'} onclick="addFromPdp(true)">BUY NOW</button>
@@ -514,7 +591,8 @@ function renderProduct() {
 function addFromPdp(buyNow) {
   const found = findVariant(selectedVariantId);
   if (!found || found.variant.stock <= 0) { toast('Pick an in-stock size'); return; }
-  const qty = Math.max(1, Math.min(20, Number(($('pdp-qty') || {}).value) || 1));
+  const qty = Math.max(1, Math.min(20, found.variant.stock, Math.floor(Number(($('pdp-qty') || {}).value)) || 1));
+  lastOrder = null;
   const line = bag.find((i) => i.variantId === selectedVariantId);
   const next = (line ? line.quantity : 0) + qty;
   if (next > found.variant.stock) { toast('Only ' + found.variant.stock + ' left in size ' + found.variant.size); return; }
@@ -531,13 +609,15 @@ function tierProgressHtml(t) {
   const maxThreshold = TIER_OFFERS[TIER_OFFERS.length - 1].thresholdPaise;
   const pct = Math.min(100, Math.round(t.subtotal / maxThreshold * 100));
   const headline = t.tier.next
-    ? `You're ${money(t.tier.awayPaise)} away from FLAT ${money(t.tier.next.offPaise)} OFF!`
+    ? (t.tier.applied
+      ? `FLAT ${money(t.tier.applied.offPaise)} OFF unlocked · ${money(t.tier.awayPaise)} away from FLAT ${money(t.tier.next.offPaise)} OFF!`
+      : `You're ${money(t.tier.awayPaise)} away from FLAT ${money(t.tier.next.offPaise)} OFF!`)
     : `🎉 FLAT ${money(t.tier.applied.offPaise)} OFF unlocked!`;
   return `<div class="tier-progress"><strong>${headline}</strong>
     <div class="tier-bar"><div class="tier-fill" style="width:${pct}%"></div>
       ${TIER_OFFERS.map((tier) => `<span class="tier-dot ${t.subtotal >= tier.thresholdPaise ? 'hit' : ''}" style="left:${Math.round(tier.thresholdPaise / maxThreshold * 100)}%"></span>`).join('')}
     </div>
-    <div class="tier-labels">${TIER_OFFERS.map((tier) => `<span>${money(tier.offPaise)} OFF<br><small>above ${money(tier.thresholdPaise)}</small></span>`).join('')}</div>
+    <div class="tier-labels">${TIER_OFFERS.map((tier) => `<span>${money(tier.offPaise)} OFF<br><small>${money(tier.thresholdPaise)}+</small></span>`).join('')}</div>
   </div>`;
 }
 function openCartDrawer() {
@@ -549,8 +629,7 @@ function openCartDrawer() {
   }
   const lines = bagLines();
   const t = totals(localStorage.getItem('ut-promo') || '');
-  const savings = lines.reduce((s, i) => s + Math.max(0, (i.product.compareAtPaise || i.product.pricePaise) - i.product.pricePaise) * i.quantity, 0)
-    + t.discount + t.tierDiscount;
+  const savings = lines.reduce((s, i) => s + Math.max(0, (i.product.compareAtPaise || i.product.pricePaise) - i.product.pricePaise) * i.quantity, 0);
   wrap.innerHTML = `<div class="drawer-backdrop" onclick="closeCartDrawer()"></div>
   <aside class="cart-drawer" role="dialog" aria-label="Your cart">
     <div class="drawer-head"><strong>Cart · ${lines.reduce((s, i) => s + i.quantity, 0)} items</strong>
@@ -559,9 +638,9 @@ function openCartDrawer() {
     <div class="drawer-lines">${lines.map((i) => `<div class="bag-line"><img draggable="false" src="${esc(i.product.image)}" alt="">
       <div class="grow"><strong>${esc(i.product.name)}</strong>
         <div class="muted">Size ${esc(i.variant.size)} · ${money(i.product.pricePaise)} each</div>
-        <div><button class="secondary qtybtn" onclick="drawerQty('${esc(i.variantId)}',-1)">−</button>
+        <div><button class="secondary qtybtn" aria-label="Decrease quantity" onclick="drawerQty('${esc(i.variantId)}',-1)">−</button>
         <span>${i.quantity}</span>
-        <button class="secondary qtybtn" onclick="drawerQty('${esc(i.variantId)}',1)">+</button></div></div>
+        <button class="secondary qtybtn" aria-label="Increase quantity" onclick="drawerQty('${esc(i.variantId)}',1)">+</button></div></div>
       <div><strong>${money(i.product.pricePaise * i.quantity)}</strong>
         ${i.product.compareAtPaise ? `<div class="compare">${money(i.product.compareAtPaise * i.quantity)}</div>` : ''}
         <button class="secondary" onclick="drawerRemove('${esc(i.variantId)}')">REMOVE</button></div>
@@ -569,10 +648,9 @@ function openCartDrawer() {
     ${lines.length ? `<div class="totals">
       ${savings ? `<div><span>Savings</span><span>−${money(savings)}</span></div>` : ''}
       ${t.tierDiscount ? `<div><span>Discounts: ${esc(t.tier.applied.code)} auto-applied</span><span>−${money(t.tierDiscount)}</span></div>` : ''}
-      ${t.tierDiscount ? `<div><span>Discounts: ${esc(t.tier.applied.code)} auto-applied</span><span>−${money(t.tierDiscount)}</span></div>` : ''}
     ${t.discount ? `<div><span>Promo discount</span><span>−${money(t.discount)}</span></div>` : ''}
       <div><span>Shipping</span><span>${t.shipping ? money(t.shipping) : 'Free'}</span></div>
-      <div class="grand"><span>Subtotal</span><span>${money(t.total)}</span></div>
+      <div class="grand"><span>Total</span><span>${money(t.total)}</span></div>
     </div>
     <button class="drawer-buy" onclick="show('cart')">BUY NOW &gt;</button>
     <button class="secondary drawer-buy" onclick="closeCartDrawer()">Continue shopping</button>` : ''}
@@ -615,15 +693,19 @@ function totals(promoCode) {
   const spinPercents = { SPIN5: 5, SPIN10: 10, SPIN15: 15 };
   const code = promoCode ? promoCode.trim().toUpperCase() : '';
   if (spinPercents[code]) {
-    discount = Math.round(subtotal * spinPercents[code] / 100);
+    discount = Math.floor(subtotal * spinPercents[code] / 100);
   } else if (settings && code && code === String(settings.promo_code || '').toUpperCase()) {
-    discount = Math.round(subtotal * (settings.promo_percent || 0) / 100);
+    discount = Math.floor(subtotal * (settings.promo_percent || 0) / 100);
   }
-  const threshold = settings ? settings.free_shipping_threshold_paise : 199900;
-  const fee = settings ? settings.shipping_fee_paise : 9900;
+  const threshold = (settings && settings.free_shipping_threshold_paise) ?? 199900;
+  const fee = (settings && settings.shipping_fee_paise) ?? 9900;
   const shipping = subtotal === 0 || code === 'FREEDEL' || subtotal - discount - tierDiscount >= threshold ? 0 : fee;
   const cappedDiscount = Math.min(discount, Math.max(0, subtotal - tierDiscount));
-  return { subtotal, discount: cappedDiscount, tierDiscount, tier, shipping, total: subtotal - cappedDiscount - tierDiscount + shipping };
+  const promoApplied = cappedDiscount > 0 || code === 'FREEDEL';
+  return { subtotal, discount: cappedDiscount, tierDiscount, tier, shipping,
+    promoCode: code, promoApplied,
+    promoInvalid: !!code && !promoApplied && code.length >= 5,
+    total: subtotal - cappedDiscount - tierDiscount + shipping };
 }
 
 function renderBag() {
@@ -632,6 +714,8 @@ function renderBag() {
     $('app').innerHTML = `<div class="success"><h2>${paidOnline ? 'Payment successful ✳' : 'Order placed ✳'}</h2>
       <p>Your order number is <strong>${esc(lastOrder.order_number)}</strong>.</p>
       <p>${paidOnline ? 'Total paid online' : 'Total to pay on delivery'}: <strong>${money(lastOrder.total_paise)}</strong></p>
+      ${(lastOrder.items || []).length ? `<p class="muted">${lastOrder.items.map((i) => esc(i.name) + ' (' + esc(i.size) + ') × ' + i.quantity).join(', ')}</p>` : ''}
+      ${lastOrder.promoNotApplied ? '<p class="error">Note: your promo code was not applied to this order.</p>' : ''}
       <p class="muted">Keep your phone handy — we may call to confirm before dispatch.</p>
       <button onclick="lastOrder=null;show('shop')">Continue shopping</button></div>`;
     return;
@@ -642,14 +726,15 @@ function renderBag() {
   ${lines.length ? tierProgressHtml(t) : ''}
   ${lines.map((i) => `<div class="bag-line"><img draggable="false" src="${esc(i.product.image)}" alt="">
     <div class="grow"><strong>${esc(i.product.name)}</strong><div class="muted">Size ${esc(i.variant.size)} · ${money(i.product.pricePaise)} each</div></div>
-    <button class="secondary qtybtn" onclick="changeQty('${esc(i.variantId)}',-1)">−</button>
+    <button class="secondary qtybtn" aria-label="Decrease quantity" onclick="changeQty('${esc(i.variantId)}',-1)">−</button>
     <span>${i.quantity}</span>
-    <button class="secondary qtybtn" onclick="changeQty('${esc(i.variantId)}',1)">+</button>
+    <button class="secondary qtybtn" aria-label="Increase quantity" onclick="changeQty('${esc(i.variantId)}',1)">+</button>
     <strong>${money(i.product.pricePaise * i.quantity)}</strong>
     <button class="secondary" onclick="removeLine('${esc(i.variantId)}')">Remove</button></div>`).join('') || '<p>Your bag is empty.</p>'}
   ${lines.length ? `
   <div class="totals">
     <div><span>Subtotal</span><span>${money(t.subtotal)}</span></div>
+    ${t.tierDiscount ? `<div><span>Offer ${esc(t.tier.applied.code)} auto-applied</span><span>−${money(t.tierDiscount)}</span></div>` : ''}
     ${t.discount ? `<div><span>Promo discount</span><span>−${money(t.discount)}</span></div>` : ''}
     <div><span>Shipping</span><span>${t.shipping ? money(t.shipping) : 'Free'}</span></div>
     <div class="grand"><span>${razorpayEnabled() ? 'Total' : 'Pay on delivery'}</span><span>${money(t.total)}</span></div>
@@ -680,16 +765,18 @@ function renderBag() {
     <label>Email (${customer ? 'your account email' : 'optional'})<input name="email" type="email" autocomplete="email" value="${esc(customer ? customer.user.email : '')}" ${customer ? 'readonly' : ''}></label>
     <label>Delivery address<textarea name="address" required maxlength="300" autocomplete="street-address"></textarea></label>
     <label>City<input name="city" required maxlength="80" autocomplete="address-level2"></label>
-    <label>State<input name="state" maxlength="80" autocomplete="address-level1"></label>
+    <label>State (optional)<input name="state" maxlength="80" autocomplete="address-level1"></label>
     <label>PIN code (6-digit)<input name="pincode" required inputmode="numeric" maxlength="6" autocomplete="postal-code"></label>
     <label>Promo code (optional)<input id="promo" name="promo" value="${esc(localStorage.getItem('ut-promo') || '')}" oninput="renderBagKeepForm()"></label>
+    ${t.promoApplied ? `<p class="muted">Promo ${esc(t.promoCode)} applied ✓</p>` : ''}
+    ${t.promoInvalid ? `<p class="error">Promo code ${esc(t.promoCode)} is not valid.</p>` : ''}
     <p class="error hidden" id="checkout-error"></p>
     <button id="place-order" ${live ? '' : 'disabled'}>${live ? 'Place COD order' : 'Ordering paused — preview catalogue'}</button>
   </form>` : ''}`;
 }
 function confirmCheckoutMobile(e) {
   e.preventDefault();
-  const phone = String(new FormData(e.target).get('mobile') || '').replace(/\D/g, '').slice(-10);
+  const phone = normalizePhone(new FormData(e.target).get('mobile'));
   const err = $('mobile-error');
   if (!/^[6-9]\d{9}$/.test(phone)) {
     err.textContent = 'Enter a valid 10-digit Indian mobile number.';
@@ -703,24 +790,29 @@ function confirmCheckoutMobile(e) {
 }
 // Re-render totals when promo changes without wiping typed form fields.
 function renderBagKeepForm() {
+  const promoEl = $('promo');
+  if (promoEl) localStorage.setItem('ut-promo', promoEl.value.trim().toUpperCase());
   const form = $('checkout');
   const values = form ? Object.fromEntries(new FormData(form)) : {};
   renderBag();
   const next = $('checkout');
   if (next) for (const [k, v] of Object.entries(values)) if (next.elements[k]) next.elements[k].value = v;
   const promo = $('promo');
-  if (promo) { promo.focus(); promo.setSelectionRange(promo.value.length, promo.value.length); }
+  if (promo && document.activeElement && document.activeElement.id === 'promo') {
+    promo.focus(); promo.setSelectionRange(promo.value.length, promo.value.length);
+  }
 }
 function changeQty(variantId, delta) {
   const line = bag.find((i) => i.variantId === variantId);
   const found = findVariant(variantId);
   if (!line || !found) return;
   line.quantity += delta;
-  if (line.quantity > found.variant.stock) { line.quantity = found.variant.stock; toast('Only ' + found.variant.stock + ' left in that size'); }
+  const cap = Math.min(20, found.variant.stock);
+  if (line.quantity > cap) { line.quantity = cap; toast('Only ' + cap + ' allowed for that size'); }
   if (line.quantity < 1) bag = bag.filter((i) => i.variantId !== variantId);
-  saveBag(); if (page === 'cart') renderBag();
+  saveBag(); if (page === 'cart') renderBagKeepForm();
 }
-function removeLine(variantId) { bag = bag.filter((i) => i.variantId !== variantId); saveBag(); if (page === 'cart') renderBag(); }
+function removeLine(variantId) { bag = bag.filter((i) => i.variantId !== variantId); saveBag(); if (page === 'cart') renderBagKeepForm(); }
 
 function orderButtonLabel(method) {
   return method === 'razorpay' ? 'Pay Online' : 'Place COD order';
@@ -746,15 +838,22 @@ function loadRazorpayCheckout() {
   return razorpayScriptPromise;
 }
 
+let placingOrder = false;
 async function checkout(e) {
   e.preventDefault();
+  if (placingOrder) return;
   const f = new FormData(e.target);
-  const phone = String(f.get('phone')).replace(/\D/g, '').slice(-10);
+  const phone = normalizePhone(f.get('phone'));
   const pincode = String(f.get('pincode')).trim();
   const err = $('checkout-error');
   const fail = (msg) => { err.textContent = msg; err.classList.remove('hidden'); };
+  if (!String(f.get('name') || '').trim()) return fail('Enter your full name.');
   if (!/^[6-9]\d{9}$/.test(phone)) return fail('Enter a valid 10-digit Indian mobile number.');
-  if (!/^\d{6}$/.test(pincode)) return fail('Enter a valid 6-digit PIN code.');
+  const emailVal = String(f.get('email') || '').trim();
+  if (emailVal && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailVal)) return fail('Enter a valid email address, or leave it blank.');
+  if (!String(f.get('address') || '').trim()) return fail('Enter your delivery address.');
+  if (!String(f.get('city') || '').trim()) return fail('Enter your city.');
+  if (!/^[1-9]\d{5}$/.test(pincode)) return fail('Enter a valid 6-digit PIN code.');
   // Pay Online is honoured only when the server says it is configured.
   const method = razorpayEnabled() && f.get('payment_method') === 'razorpay' ? 'razorpay' : 'cod';
   const buyer = {
@@ -765,7 +864,17 @@ async function checkout(e) {
     pincode,
   };
   const btn = $('place-order');
-  const resetButton = () => { btn.disabled = false; btn.textContent = orderButtonLabel(method); };
+  const orderedItems = bagLines().map((i) => ({ name: i.product.name, size: i.variant.size, quantity: i.quantity }));
+  const orderedVariantIds = new Set(bag.map((i) => i.variantId));
+  const enteredPromo = String(f.get('promo') || '').trim().toUpperCase();
+  const finishOrder = () => {
+    bag = bag.filter((i) => !orderedVariantIds.has(i.variantId));
+    localStorage.removeItem('ut-promo');
+    customerOrders = null;
+    saveBag();
+  };
+  const resetButton = () => { placingOrder = false; btn.disabled = false; btn.textContent = orderButtonLabel(method); };
+  placingOrder = true;
   btn.disabled = true;
   btn.textContent = method === 'razorpay' ? 'Starting payment…' : 'Placing order…';
   err.classList.add('hidden');
@@ -791,8 +900,10 @@ async function checkout(e) {
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(data.error || 'Could not place your order. Please try again.');
     if (method === 'cod') {
-      lastOrder = data;
-      bag = []; saveBag();
+      lastOrder = { ...data, items: orderedItems,
+        promoNotApplied: !!enteredPromo && enteredPromo !== 'FREEDEL' && !(data.discount_paise > 0) };
+      placingOrder = false;
+      finishOrder();
       renderBag(); window.scrollTo(0, 0);
       return;
     }
@@ -831,11 +942,12 @@ async function checkout(e) {
           if (!vr.ok || !verified.ok) throw new Error(verified.error || 'Payment verification failed.');
           lastOrder = {
             ...data,
+            items: orderedItems,
             order_number: verified.order_number || data.order_number,
             payment_method: 'razorpay',
             payment_status: 'paid',
           };
-          bag = []; saveBag();
+          finishOrder();
           renderBag(); window.scrollTo(0, 0);
         } catch (ex) {
           fail('Payment could not be verified (' + ex.message + '). If money was deducted, contact us with order ' + data.order_number + ' before paying again.');
@@ -892,16 +1004,24 @@ async function refreshCustomer() {
     }
     if (customer && !customer.user.id) {
       const r = await fetch(config.supabaseUrl + '/auth/v1/user', { headers: authHeaders(customer.access_token) });
-      if (!r.ok) throw new Error('session expired');
+      if (r.status === 401 || r.status === 403) throw new Error('auth-expired');
+      if (!r.ok) return; // transient failure: keep the session
       const user = await r.json();
       customer.user = { id: user.id, email: user.email || '', name: (user.user_metadata && user.user_metadata.full_name) || '' };
       saveCustomer();
     }
     // Link any past guest orders placed with this confirmed email.
     try { await sbSend('POST', '/rest/v1/rpc/claim_my_orders', {}, customer.access_token); } catch { /* migration not run yet */ }
-  } catch {
-    customer = null; customerOrders = null; saveCustomer();
+  } catch (ex) {
+    // Only an explicit auth rejection ends the session; a network blip must not.
+    if (ex && (ex.message === 'auth-expired' || /invalid|expired|revoked/i.test(ex.message || ''))) {
+      customer = null; customerOrders = null; saveCustomer();
+    }
   }
+}
+async function claimGuestOrders() {
+  if (!customer) return;
+  try { await sbSend('POST', '/rest/v1/rpc/claim_my_orders', {}, customer.access_token); } catch { /* migration not run yet */ }
 }
 
 function renderAccount() {
@@ -925,7 +1045,7 @@ function renderAccount() {
     <form onsubmit="${signup ? 'customerSignup' : 'customerLogin'}(event)">
       ${signup ? '<label>Full name<input name="name" required maxlength="120" autocomplete="name"></label>' : ''}
       <label>Email<input name="email" type="email" required autocomplete="email"></label>
-      <label>Password<input name="password" type="password" required minlength="8" autocomplete="${signup ? 'new-password' : 'current-password'}"></label>
+      <label>Password<input name="password" type="password" required ${signup ? 'minlength="8"' : ''} autocomplete="${signup ? 'new-password' : 'current-password'}"></label>
       <p class="error hidden" id="account-error"></p>
       <p class="muted hidden" id="account-note"></p>
       <button>${signup ? 'Create account' : 'Log in'}</button>
@@ -951,8 +1071,8 @@ function myOrdersHtml() {
   }
   return customerOrders.map((o) => `<div class="order-card">
     <span class="badge">${esc(o.order_number)}</span> <strong>${money(o.total_paise)}</strong>
-    · ${esc(o.payment_method.toUpperCase())} / ${esc(o.payment_status)} · <strong>${esc(o.status)}</strong>
-    <div class="muted">${(o.order_items || []).map((i) => esc(i.product_name) + ' (' + esc(i.size) + ') × ' + i.quantity).join(', ')}</div>
+    · ${esc(String(o.payment_method || '').toUpperCase())} / ${esc(o.payment_status || '')} · <strong>${esc(o.status || '')}</strong>
+    <div class="muted">${(o.order_items || []).map((i) => esc(i.product_name) + ' (' + esc(i.size) + ') × ' + esc(i.quantity)).join(', ')}</div>
     <div class="muted">${esc(o.address_line)}, ${esc(o.city)}${o.state ? ', ' + esc(o.state) : ''} — ${esc(o.pincode)}</div>
     <div class="muted">${new Date(o.created_at).toLocaleString('en-IN')}</div>
   </div>`).join('');
@@ -966,6 +1086,11 @@ async function loadMyOrders() {
       customer.access_token);
   } catch {
     customerOrders = [];
+    const el2 = $('my-orders');
+    if (el2 && page === 'account') {
+      el2.innerHTML = '<p class="error">Could not load your orders right now.</p><button class="secondary" onclick="customerOrders=null;renderAccount()">Try again</button>';
+      return;
+    }
   }
   const el = $('my-orders');
   if (el && page === 'account') el.innerHTML = myOrdersHtml();
@@ -977,6 +1102,7 @@ function accountFail(msg) {
 }
 async function customerSignup(e) {
   e.preventDefault();
+  if (e.target.dataset.busy) return; e.target.dataset.busy = '1';
   const f = new FormData(e.target);
   try {
     const data = await authPost('/auth/v1/signup', {
@@ -995,9 +1121,11 @@ async function customerSignup(e) {
       if (note) { note.textContent = 'Account created — check your email and click the confirmation link, then log in.'; note.classList.remove('hidden'); }
     }
   } catch (ex) { accountFail(ex.message); }
+  delete e.target.dataset.busy;
 }
 async function customerLogin(e) {
   e.preventDefault();
+  if (e.target.dataset.busy) return; e.target.dataset.busy = '1';
   const f = new FormData(e.target);
   try {
     const data = await authPost('/auth/v1/token?grant_type=password', {
@@ -1006,14 +1134,16 @@ async function customerLogin(e) {
     });
     if (!data.access_token) throw new Error('Login failed. Check email and password.');
     setCustomerFromAuth(data);
-    await refreshCustomer();
+    await claimGuestOrders();
     toast('Welcome back ✳');
     renderAccount();
   } catch (ex) { accountFail(ex.message); }
+  delete e.target.dataset.busy;
 }
 async function customerForgot() {
   const email = prompt('Enter your account email for a password-reset link:');
   if (!email) return;
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) { toast('Enter a valid email address.'); return; }
   try {
     await authPost('/auth/v1/recover?redirect_to=' + encodeURIComponent(location.origin + location.pathname),
       { email: email.trim() });
@@ -1022,6 +1152,7 @@ async function customerForgot() {
 }
 async function setCustomerPassword(e) {
   e.preventDefault();
+  if (e.target.dataset.busy) return; e.target.dataset.busy = '1';
   try {
     await sbSend('PUT', '/auth/v1/user', { password: $('new-password').value }, recoveryToken);
     recoveryToken = null;
@@ -1029,6 +1160,7 @@ async function setCustomerPassword(e) {
     authMode = 'login';
     renderAccount();
   } catch (ex) { accountFail(ex.message); }
+  delete e.target.dataset.busy;
 }
 async function customerLogout() {
   const token = customer && customer.access_token;
@@ -1063,7 +1195,7 @@ function wheelHtml() {
     <div class="wheel" id="wheel" style="background:conic-gradient(from ${-seg / 2}deg,${gradient})">${labels}</div>
     <div id="spin-out">${done ? spinResultHtml(done) : ''}</div>
     ${!customer
-      ? '<button onclick="show(\'account\')">Log in to spin</button>'
+      ? '<p class="muted">Log in above to spin.</p>'
       : done ? '' : '<button id="spin-btn" onclick="spinWheel()">Spin</button>'}
   </div>`;
 }
@@ -1072,11 +1204,19 @@ function spinResultHtml(r) {
   return `<p class="spin-result">You won ${esc(r.label)}!</p>
     <div class="spin-code">${esc(r.code)}</div>
     <p class="muted">Use this promo code at checkout — it is already saved to your bag.</p>
-    <button class="secondary" onclick="navigator.clipboard&&navigator.clipboard.writeText('${esc(r.code)}');toast('Code copied')">Copy code</button>
+    <button class="secondary" onclick="copySpinCode('${esc(r.code)}')">Copy code</button>
     <button onclick="show('shop')">Shop now</button>`;
 }
+async function copySpinCode(code) {
+  try { await navigator.clipboard.writeText(code); toast('Code copied'); }
+  catch { toast('Code: ' + code); }
+}
+let spinning = false;
 function spinWheel() {
-  if (!customer || spinResult()) return;
+  if (!customer || spinResult() || spinning) return;
+  spinning = true;
+  const keyAtStart = spinKey();
+  const userAtStart = customer.user.id || customer.user.email;
   const btn = $('spin-btn');
   if (btn) btn.disabled = true;
   // Weighted pick (weights above), then rotate the wheel to that segment.
@@ -1089,8 +1229,10 @@ function spinWheel() {
   if (wheel) wheel.style.transform = `rotate(${360 * 5 - index * seg + jitter}deg)`;
   const won = SPIN_SEGMENTS[index];
   setTimeout(() => {
+    spinning = false;
     const result = { label: won.label, code: won.code, at: new Date().toISOString() };
-    localStorage.setItem(spinKey(), JSON.stringify(result));
+    localStorage.setItem(keyAtStart, JSON.stringify(result));
+    if (!customer || (customer.user.id || customer.user.email) !== userAtStart) return;
     if (won.code) localStorage.setItem('ut-promo', won.code);
     const out = $('spin-out');
     if (out) out.innerHTML = spinResultHtml(result);
@@ -1167,7 +1309,7 @@ function renderAdmin() {
         <span class="muted">· ${esc(l.source || '')} · ${new Date(l.created_at).toLocaleDateString('en-IN')}</span></span></div>`).join('')
       || '<p class="muted">No signup-popup leads yet.</p>'}
   <h2>Orders (${adminOrders.length})</h2>
-  <p class="muted">Note: setting an order to “cancelled” here does not restock inventory automatically.</p>
+  <p class="muted">Cancelling an order here returns its stock automatically.</p>
   ${adminOrders.map((o) => `<div class="order-card">
     <span class="badge">${esc(o.order_number)}</span> <strong>${money(o.total_paise)}</strong>
     · ${esc(o.payment_method.toUpperCase())} / ${esc(o.payment_status)}
@@ -1175,13 +1317,20 @@ function renderAdmin() {
     <div class="muted">${esc(o.address_line)}, ${esc(o.city)}${o.state ? ', ' + esc(o.state) : ''} — ${esc(o.pincode)}</div>
     <div class="muted">${(o.order_items || []).map((i) => esc(i.product_name) + ' (' + esc(i.size) + ') × ' + i.quantity).join(', ')}</div>
     <div class="muted">${new Date(o.created_at).toLocaleString('en-IN')}</div>
-    <label>Status<select onchange="setOrderStatus('${esc(o.id)}',this.value)">
+    <label>Status<select ${o.status === 'cancelled' ? 'disabled title="Cancelled orders cannot be reopened (stock was returned)"' : ''} onchange="setOrderStatus('${esc(o.id)}',this.value)">
       ${['pending', 'confirmed', 'packed', 'shipped', 'delivered', 'cancelled'].map((s) => `<option ${s === o.status ? 'selected' : ''}>${s}</option>`).join('')}
     </select></label></div>`).join('') || '<p class="muted">No orders yet.</p>'}`;
 }
 
+async function isAllowlistedAdmin(jwt, userId) {
+  try {
+    const rows = await sbGet('/rest/v1/admin_users?select=user_id&user_id=eq.' + encodeURIComponent(userId), jwt);
+    return Array.isArray(rows) && rows.length > 0;
+  } catch { return false; }
+}
 async function adminLogin(e) {
   e.preventDefault();
+  if (e.target.dataset.busy) return; e.target.dataset.busy = '1';
   const f = new FormData(e.target);
   const err = $('login-error');
   try {
@@ -1192,6 +1341,10 @@ async function adminLogin(e) {
     });
     const data = await r.json().catch(() => ({}));
     if (!r.ok || !data.access_token) throw new Error(data.error_description || data.msg || 'Login failed. Check email and password.');
+    const userId = data.user && data.user.id;
+    if (!userId || !(await isAllowlistedAdmin(data.access_token, userId))) {
+      throw new Error('This account is not an admin.');
+    }
     session = { access_token: data.access_token, email: data.user && data.user.email };
     sessionStorage.setItem('ut-admin-session', JSON.stringify(session));
     renderAdmin();
@@ -1199,11 +1352,14 @@ async function adminLogin(e) {
   } catch (ex) {
     err.textContent = ex.message; err.classList.remove('hidden');
   }
+  delete e.target.dataset.busy;
 }
-function adminLogout() {
+async function adminLogout() {
+  const token = session && session.access_token;
   session = null; adminProducts = []; adminOrders = []; adminCustomers = null; adminLeads = null; editId = null;
   sessionStorage.removeItem('ut-admin-session');
   renderAdmin();
+  if (token) { try { await authPost('/auth/v1/logout', {}, token); } catch { /* already out locally */ } }
 }
 async function loadAdmin() {
   if (!session) return;
@@ -1231,6 +1387,10 @@ const slugify = (s) => s.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replac
 
 async function saveProduct(e) {
   e.preventDefault();
+  if (e.target.dataset.busy) return; e.target.dataset.busy = '1';
+  try { await saveProductInner(e); } finally { delete e.target.dataset.busy; }
+}
+async function saveProductInner(e) {
   const f = new FormData(e.target);
   const err = $('product-error');
   const fail = (m) => { err.textContent = m; err.classList.remove('hidden'); };
@@ -1240,6 +1400,9 @@ async function saveProduct(e) {
   }).filter((v) => v.size);
   if (!sizes.length || sizes.some((v) => !Number.isInteger(v.stock) || v.stock < 0)) {
     return fail('Sizes must look like S:10, M:20 with whole-number stock.');
+  }
+  if (new Set(sizes.map((v) => v.size)).size !== sizes.length) {
+    return fail('Each size can appear only once.');
   }
   try {
     let imageUrl = String(f.get('image_url') || '').trim();
@@ -1312,7 +1475,19 @@ async function deleteProduct(id) {
 }
 async function setOrderStatus(id, status) {
   try {
-    await sbSend('PATCH', '/rest/v1/orders?id=eq.' + id, { status }, session.access_token);
+    if (status === 'cancelled') {
+      if (!confirm('Cancel this order and return its stock?')) { loadAdmin(); return; }
+      const r = await fetch('/api/admin/cancel-order', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + session.access_token },
+        body: JSON.stringify({ order_id: id }),
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.error || 'Could not cancel the order.');
+    } else {
+      const updated = await sbSend('PATCH', '/rest/v1/orders?id=eq.' + id, { status }, session.access_token);
+      if (!Array.isArray(updated) || !updated.length) throw new Error('Order was not updated — check admin access.');
+    }
     const o = adminOrders.find((x) => x.id === id);
     if (o) o.status = status;
     toast('Order ' + status);

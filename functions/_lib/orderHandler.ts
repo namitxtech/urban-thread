@@ -7,6 +7,13 @@ import {
 } from './supabaseAdmin';
 import { createRazorpayOrder } from './razorpay';
 
+function normalizePhone(raw: unknown): string {
+  let d = String(raw ?? '').replace(/\D/g, '');
+  if (d.length === 12 && d.startsWith('91')) d = d.slice(2);
+  else if (d.length === 11 && d.startsWith('0')) d = d.slice(1);
+  return d;
+}
+
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -50,11 +57,16 @@ export async function handleCreateOrder(
   const missing = requireEnv(env, ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY']);
   if (missing) return fail(missing, 500);
 
+  const rawBody = await request.text();
+  if (rawBody.length > 20000) return fail('Request too large.', 413);
   let payload: OrderPayload;
   try {
-    payload = (await request.json()) as OrderPayload;
+    payload = JSON.parse(rawBody) as OrderPayload;
   } catch {
     return fail('Invalid JSON body');
+  }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return fail('Invalid order payload.');
   }
 
   const method = forceMethod ?? payload.payment_method;
@@ -66,10 +78,17 @@ export async function handleCreateOrder(
     if (missingRzp) return fail(missingRzp, 500);
   }
 
-  const c = payload.customer ?? {};
+  const c = (payload.customer && typeof payload.customer === 'object' && !Array.isArray(payload.customer))
+    ? payload.customer : {};
+  for (const field of ['name', 'phone', 'email', 'address_line', 'city', 'state', 'pincode']) {
+    const v = c[field];
+    if (v !== undefined && v !== null && typeof v !== 'string' && typeof v !== 'number') {
+      return fail('Invalid customer details.');
+    }
+  }
   const customer: Record<string, string> = {
     name: String(c.name ?? '').trim().slice(0, 120),
-    phone: String(c.phone ?? '').replace(/\D/g, '').slice(-10),
+    phone: normalizePhone(c.phone),
     email: String(c.email ?? '').trim().slice(0, 160),
     address_line: String(c.address_line ?? '').trim().slice(0, 300),
     city: String(c.city ?? '').trim().slice(0, 80),
@@ -82,8 +101,11 @@ export async function handleCreateOrder(
   if (!/^[6-9]\d{9}$/.test(customer.phone)) {
     return fail('Enter a valid 10-digit Indian mobile number.');
   }
-  if (!/^\d{6}$/.test(customer.pincode)) {
+  if (!/^[1-9]\d{5}$/.test(customer.pincode)) {
     return fail('Enter a valid 6-digit PIN code.');
+  }
+  if (customer.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer.email)) {
+    return fail('Enter a valid email address, or leave it blank.');
   }
 
   if (!Array.isArray(payload.items) || payload.items.length === 0 || payload.items.length > 30) {
@@ -91,6 +113,7 @@ export async function handleCreateOrder(
   }
   const items: { variant_id: string; quantity: number }[] = [];
   for (const item of payload.items) {
+    if (!item || typeof item !== 'object') return fail('Invalid item in bag.');
     const variantId = String(item.variant_id ?? '');
     const quantity = Number(item.quantity);
     if (!UUID_RE.test(variantId)) return fail('Invalid item in bag.');
@@ -106,6 +129,9 @@ export async function handleCreateOrder(
     variant_id,
     quantity,
   }));
+  if (mergedItems.some((i) => i.quantity > 20)) {
+    return fail('Maximum 20 of one size per order.');
+  }
 
   // If the customer is signed in, the storefront sends their Supabase
   // access token. Verify it with Supabase Auth (never trust a user id or
@@ -160,6 +186,9 @@ export async function handleCreateOrder(
       order_id: order.id,
       order_number: order.order_number,
       total_paise: order.total_paise,
+      subtotal_paise: order.subtotal_paise,
+      discount_paise: order.discount_paise,
+      shipping_paise: order.shipping_paise,
       payment_method: 'cod',
       payment_status: order.payment_status,
       status: order.status,

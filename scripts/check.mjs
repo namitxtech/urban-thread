@@ -139,6 +139,6 @@ check('PDP offers, sizing modal, tabs wired',
   clientCode.includes('AVAILABLE OFFERS') && clientCode.includes('openSizingChart')
   && clientCode.includes('Exchange Policy') && clientCode.includes('7-day size exchange')
   && clientCode.includes('Size - '));
-check('announcement marquee present', clientCode.includes('10% OFF ON FIRST ORDER') && clientCode.includes('announce-track'));
+check('announcement marquee present', clientCode.includes('FLAT ₹150 OFF ON ORDERS ₹2,599+') && clientCode.includes('announce-track'));
 console.log(failures ? `\n${failures} check(s) FAILED` : '\nAll checks passed');
 process.exit(failures ? 1 : 0);

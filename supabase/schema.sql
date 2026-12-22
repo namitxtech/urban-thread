@@ -500,6 +500,7 @@ grant select on public.admin_users to authenticated;
 
 -- ── Customer login (same as supabase/migrations/20261220_customer_login.sql) ──
 
+alter table public.orders add column if not exists customer_user_id uuid references auth.users(id) on delete set null;
 create index if not exists orders_customer_user_idx
   on public.orders (customer_user_id, created_at desc);
 create index if not exists orders_customer_email_idx

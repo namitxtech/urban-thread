@@ -25,7 +25,12 @@ export type PagesFunction<E = Env> = (
 export function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { 'content-type': 'application/json; charset=utf-8' },
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'x-content-type-options': 'nosniff',
+      'referrer-policy': 'no-referrer',
+      'cache-control': 'no-store',
+    },
   });
 }
 
@@ -35,7 +40,7 @@ export function fail(message: string, status = 400): Response {
 
 export function requireEnv(env: Env, keys: (keyof Env)[]): string | null {
   for (const key of keys) {
-    if (!env[key]) return `Server is missing ${key}. Set it in Cloudflare environment variables.`;
+    if (!env[key]) return 'Server is not fully configured. Please try again later.';
   }
   return null;
 }
