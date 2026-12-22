@@ -96,7 +96,39 @@ function renderAccountNav() {
 }
 function saveBag() { localStorage.setItem('ut-bag', JSON.stringify(bag)); $('count').textContent = bag.reduce((s, i) => s + i.quantity, 0); }
 
+/* Network guard: a slow/hung request must never leave the shop stuck on
+   "Loading the catalogue…". Reads time out in 8s, writes get 20s, and the
+   order POST (direct fetch in checkout) is deliberately left untimed. */
+let catalogueLoading = true;
+let initInFlight = false;
+async function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
+  if (typeof AbortController === 'undefined') return fetch(url, options);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+function retryInit() {
+  if (initInFlight) return;
+  init();
+}
+
 async function init() {
+  if (initInFlight) return;
+  initInFlight = true;
+  window.__utBooted = true;
+  try {
+    await initInner();
+  } finally {
+    initInFlight = false;
+    catalogueLoading = false;
+  }
+}
+
+async function initInner() {
   if (location.hash === '#admin') page = 'admin';
   else if (location.hash === '#cart') page = 'cart';
   else if (location.hash === '#account') page = 'account';
@@ -123,24 +155,38 @@ async function init() {
     page = 'account';
     history.replaceState({ page }, '', location.pathname + '#account');
   }
+  // Paint the shop shell straight away (sample catalogue + loading notice)
+  // so a slow network never leaves a dead "Loading…" screen; the live
+  // catalogue re-renders in place when it arrives below.
+  catalogueLoading = true;
+  renderAccountNav();
+  render();
   try {
-    const r = await fetch('/api/config');
+    const r = await fetchWithTimeout('/api/config', {}, 8000);
     if (r.ok) config = await r.json();
   } catch { /* preview / static hosting without the worker */ }
   if (config && config.supabaseUrl && config.supabaseAnonKey) {
-    try {
-      const prods = await sbGet('/rest/v1/products?select=*,product_variants(*)&is_active=eq.true&order=sort_order.asc');
-      try {
-        const sets = await sbGet('/rest/v1/store_settings?select=*&id=eq.1');
-        settings = Array.isArray(sets) ? sets[0] : null;
-      } catch { settings = null; }
-      if (Array.isArray(prods) && prods.length) {
-        products = prods.map(normalize);
-        live = true;
-      }
-    } catch { /* fall through to sample catalogue */ }
+    const [prodsRes, setsRes] = await Promise.allSettled([
+      sbGet('/rest/v1/products?select=*,product_variants(*)&is_active=eq.true&order=sort_order.asc'),
+      sbGet('/rest/v1/store_settings?select=*&id=eq.1'),
+    ]);
+    if (setsRes.status === 'fulfilled') {
+      settings = Array.isArray(setsRes.value) ? setsRes.value[0] : null;
+    }
+    if (prodsRes.status === 'fulfilled' && Array.isArray(prodsRes.value) && prodsRes.value.length) {
+      products = prodsRes.value.map(normalize);
+      live = true;
+    }
+    // On failure/timeout we fall through to the sample catalogue + Retry.
   }
-  if (customer && config) await refreshCustomer();
+  catalogueLoading = false;
+  // Session refresh must not block the catalogue: run it in the background
+  // (its own requests are timed) and refresh the nav/account when done.
+  if (customer && config) {
+    refreshCustomer()
+      .then(() => { renderAccountNav(); if (page === 'account') render(); })
+      .catch(() => { /* refreshCustomer already handles its own errors */ });
+  }
   renderAccountNav();
   // Drop bag lines that no longer exist, and sanitise quantities
   // (localStorage could hold stale, duplicate or non-numeric values).
@@ -177,16 +223,16 @@ function sbHeaders(jwt) {
   };
 }
 async function sbGet(path, jwt) {
-  const r = await fetch(config.supabaseUrl + path, { headers: sbHeaders(jwt) });
+  const r = await fetchWithTimeout(config.supabaseUrl + path, { headers: sbHeaders(jwt) }, 8000);
   if (!r.ok) throw new Error('Supabase request failed (' + r.status + ')');
   return r.json();
 }
 async function sbSend(method, path, body, jwt, extraHeaders) {
-  const r = await fetch(config.supabaseUrl + path, {
+  const r = await fetchWithTimeout(config.supabaseUrl + path, {
     method,
     headers: { ...sbHeaders(jwt), Prefer: 'return=representation', ...(extraHeaders || {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  }, 20000);
   const text = await r.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { /* keep null */ }
@@ -286,7 +332,9 @@ function renderShop() {
   </div>
   <div class="ticker"><span>${esc(ticker)} ${esc(ticker)}</span></div>
   <div class="motion-strip" aria-hidden="true"><div class="motion-track">${[...looks, ...looks].map((n) => `<img draggable="false" loading="lazy" src="https://fgfhkeczgkvwykiolors.supabase.co/storage/v1/object/public/product-images/look-${n}.webp" alt="">`).join('')}</div></div>
-  ${live ? '' : '<div class="notice">Preview catalogue — live products could not be loaded right now, so ordering is paused. Please check back shortly.</div>'}
+  ${live ? '' : catalogueLoading
+    ? '<div class="notice">Loading the catalogue…</div>'
+    : '<div class="notice">Preview catalogue — live products could not be loaded right now, so ordering is paused. <button type="button" class="secondary" onclick="retryInit()">Retry</button></div>'}
   <div class="section-head" id="drop"><h2>Shop all</h2><small>EXPLORE THE COLLECTION</small></div>
   <div class="toolbar"><input id="search" type="search" aria-label="Search products" placeholder="Search the catalogue" oninput="catalog()">
   <select id="filter" aria-label="Filter by collection" onchange="catalog()"><option value="">All collections</option>${[...new Set(products.map((p) => p.category))].map((c) => `<option>${esc(c)}</option>`).join('')}</select></div>
@@ -532,7 +580,12 @@ function watchStickyBar(){
 }
 function renderProduct() {
   const prod = products.find((x) => x.id === currentProductId);
-  if (!prod) { $('app').innerHTML = '<h1>Product not found</h1><button onclick="show(\'shop\')">Back to shop</button>'; return; }
+  if (!prod) {
+    $('app').innerHTML = catalogueLoading
+      ? '<h1>Loading the catalogue…</h1><p class="muted">One moment.</p>'
+      : '<h1>Product not found</h1><button onclick="show(\'shop\')">Back to shop</button>';
+    return;
+  }
   if (!selectedVariantId || !prod.variants.some((v) => v.id === selectedVariantId)) {
     const dv = defaultVariant(prod); selectedVariantId = dv && dv.id;
   }
@@ -974,7 +1027,7 @@ function authHeaders(jwt) {
   return { apikey: config.supabaseAnonKey, Authorization: 'Bearer ' + (jwt || config.supabaseAnonKey), 'Content-Type': 'application/json' };
 }
 async function authPost(path, body, jwt) {
-  const r = await fetch(config.supabaseUrl + path, { method: 'POST', headers: authHeaders(jwt), body: JSON.stringify(body) });
+  const r = await fetchWithTimeout(config.supabaseUrl + path, { method: 'POST', headers: authHeaders(jwt), body: JSON.stringify(body) }, 8000);
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.error_description || data.msg || data.message || 'Something went wrong. Please try again.');
   return data;
@@ -1003,7 +1056,7 @@ async function refreshCustomer() {
       setCustomerFromAuth(data);
     }
     if (customer && !customer.user.id) {
-      const r = await fetch(config.supabaseUrl + '/auth/v1/user', { headers: authHeaders(customer.access_token) });
+      const r = await fetchWithTimeout(config.supabaseUrl + '/auth/v1/user', { headers: authHeaders(customer.access_token) }, 8000);
       if (r.status === 401 || r.status === 403) throw new Error('auth-expired');
       if (!r.ok) return; // transient failure: keep the session
       const user = await r.json();

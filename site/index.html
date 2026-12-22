@@ -254,5 +254,16 @@ input,select,textarea{min-width:0}
 </nav></header>
 <main id="app"><p class="muted">Loading the catalogue…</p></main>
 <footer>URBAN THREADS · CASH ON DELIVERY AVAILABLE<br><a href="#shop">Shop</a> · <a href="#cart">Bag</a> · <a href="#account">Account</a></footer>
-<script src="app.js"></script>
+<script src="app.js?v=20261222-loading-fix"></script>
+<script>
+/* If app.js itself failed to load/run (stale cache, network drop), never
+   leave "Loading the catalogue…" as a dead end: offer a reload. */
+setTimeout(function () {
+  if (!window.__utBooted) {
+    var app = document.getElementById('app');
+    if (app) app.innerHTML = '<p class="muted">The catalogue is taking too long to load.</p>' +
+      '<button type="button" onclick="location.reload()">Retry</button>';
+  }
+}, 10000);
+</script>
 </body></html>
