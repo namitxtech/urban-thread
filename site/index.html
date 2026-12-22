@@ -279,6 +279,15 @@ header{gap:10px}
   .logo strong{font-size:17px}
 }
 @media(prefers-reduced-motion:reduce){.menu-drawer{animation:none}}
+
+/* Catalogue loading skeletons (never flash sample products) */
+.skeleton-block{background:linear-gradient(100deg,#ececec 40%,#f7f7f7 50%,#ececec 60%);background-size:200% 100%;animation:skeleton-shimmer 1.4s infinite;border-radius:3px}
+.skeleton-img{aspect-ratio:1/1;width:100%}
+.skeleton-line{height:16px;margin-top:14px;width:85%}
+.skeleton-line.short{width:45%}
+.skeleton-pdp-img{aspect-ratio:1/1;width:100%}
+@keyframes skeleton-shimmer{to{background-position:-200% 0}}
+@media(prefers-reduced-motion:reduce){.skeleton-block{animation:none}}
 </style></head>
 <body>
 <div class="announce" aria-label="Flat 150 rupees off on orders of 2599 rupees or more"><div class="announce-track"><span>FLAT ₹150 OFF ON ORDERS ₹2,599+</span><span>FLAT ₹150 OFF ON ORDERS ₹2,599+</span><span>FLAT ₹150 OFF ON ORDERS ₹2,599+</span><span>FLAT ₹150 OFF ON ORDERS ₹2,599+</span><span>FLAT ₹150 OFF ON ORDERS ₹2,599+</span><span>FLAT ₹150 OFF ON ORDERS ₹2,599+</span><span>FLAT ₹150 OFF ON ORDERS ₹2,599+</span><span>FLAT ₹150 OFF ON ORDERS ₹2,599+</span></div></div>
@@ -289,7 +298,7 @@ header{gap:10px}
 </nav></header>
 <main id="app"><p class="muted">Loading the catalogue…</p></main>
 <footer>URBAN THREADS · CASH ON DELIVERY AVAILABLE<br><a href="#shop">Shop</a> · <a href="#cart">Bag</a> · <a href="#account">Account</a></footer>
-<script src="app.js?v=20261222-menu-sort-filter"></script>
+<script src="app.js?v=20261222-skeleton-cache"></script>
 <script>
 /* If app.js itself failed to load/run (stale cache, network drop), never
    leave "Loading the catalogue…" as a dead end: offer a reload. */

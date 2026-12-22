@@ -2,8 +2,10 @@
 /* Urban Threads storefront.
    Live data comes from Supabase REST using the browser-safe anon key served
    by GET /api/config. Orders go through POST /api/orders (server re-prices
-   and decrements stock). If live data is unavailable we show the bundled
-   sample catalogue for preview only and disable ordering. */
+   and decrements stock). While live data loads we show skeleton cards (or
+   the last live catalogue from localStorage on repeat visits) — never the
+   bundled sample catalogue, which is only a last-resort preview fallback
+   with ordering disabled when live data is unavailable and no cache exists. */
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const money = (paise) => '₹' + (Number(paise || 0) / 100).toLocaleString('en-IN', { maximumFractionDigits: Number(paise) % 100 ? 2 : 0 });
@@ -45,9 +47,10 @@ const SAMPLE = [
 }));
 
 let config = null;          // { supabaseUrl, supabaseAnonKey, razorpayEnabled }
-let products = SAMPLE;
+let products = [];
 let settings = null;
-let live = false;
+let live = false; // true only once FRESH live data has loaded this visit
+let catalogueFromCache = false;
 let page = 'shop';
 let bag = load('ut-bag', []); // [{variantId, productId, size, quantity}]
 if (!Array.isArray(bag)) bag = [];
@@ -116,6 +119,52 @@ function retryInit() {
   init();
 }
 
+/* Last-live-catalogue cache: repeat visits paint real products instantly
+   while fresh data loads in the background. Versioned key, size-guarded,
+   shape-validated; anything malformed is ignored (skeleton shows instead).
+   Only render fields are stored — no promo code. Bag sanitisation below
+   still runs only against fresh live data, never against this cache. */
+const CATALOGUE_CACHE_KEY = 'ut-catalogue-cache-v1';
+function readCatalogueCache() {
+  try {
+    const raw = localStorage.getItem(CATALOGUE_CACHE_KEY);
+    if (!raw || raw.length > 500000) return null;
+    const data = JSON.parse(raw);
+    if (!data || data.v !== 1 || !Array.isArray(data.products)) return null;
+    if (!data.products.length || data.products.length > 200) return null;
+    const ok = data.products.every((x) => x && typeof x.id === 'string' && typeof x.name === 'string'
+      && Number.isFinite(Number(x.pricePaise)) && Array.isArray(x.variants)
+      && x.variants.every((v) => v && typeof v.id === 'string' && typeof v.size === 'string'));
+    if (!ok) return null;
+    return {
+      products: data.products,
+      settings: data.settings && typeof data.settings === 'object' ? data.settings : null,
+    };
+  } catch { return null; }
+}
+function saveCatalogueCache() {
+  try {
+    const payload = JSON.stringify({
+      v: 1,
+      savedAt: Date.now(),
+      products: products.map((x) => ({
+        id: x.id, slug: x.slug, name: x.name, category: x.category,
+        description: x.description, pricePaise: x.pricePaise,
+        compareAtPaise: x.compareAtPaise, badge: x.badge, images: x.images,
+        cardFront: x.cardFront, cardBack: x.cardBack, image: x.image,
+        isActive: x.isActive, sortOrder: x.sortOrder,
+        variants: x.variants.map((v) => ({ id: v.id, size: v.size, stock: v.stock })),
+      })),
+      settings: settings ? {
+        ticker_text: settings.ticker_text || null,
+        free_shipping_threshold_paise: settings.free_shipping_threshold_paise ?? null,
+        shipping_fee_paise: settings.shipping_fee_paise ?? null,
+      } : null,
+    });
+    if (payload.length <= 500000) localStorage.setItem(CATALOGUE_CACHE_KEY, payload);
+  } catch { /* storage full/blocked: cache is best-effort only */ }
+}
+
 async function init() {
   if (initInFlight) return;
   initInFlight = true;
@@ -155,9 +204,18 @@ async function initInner() {
     page = 'account';
     history.replaceState({ page }, '', location.pathname + '#account');
   }
-  // Paint the shop shell straight away (sample catalogue + loading notice)
-  // so a slow network never leaves a dead "Loading…" screen; the live
-  // catalogue re-renders in place when it arrives below.
+  // Paint the shop shell straight away so a slow network never leaves a
+  // dead "Loading…" screen: cached real products on repeat visits, grey
+  // skeleton cards on first visit. Sample products are NEVER shown while
+  // loading; the fresh catalogue re-renders in place when it arrives.
+  if (!live) {
+    const cached = readCatalogueCache();
+    if (cached) {
+      products = cached.products;
+      if (cached.settings) settings = cached.settings;
+      catalogueFromCache = true;
+    }
+  }
   catalogueLoading = true;
   renderAccountNav();
   render();
@@ -176,9 +234,13 @@ async function initInner() {
     if (prodsRes.status === 'fulfilled' && Array.isArray(prodsRes.value) && prodsRes.value.length) {
       products = prodsRes.value.map(normalize);
       live = true;
+      catalogueFromCache = false;
+      saveCatalogueCache();
     }
-    // On failure/timeout we fall through to the sample catalogue + Retry.
+    // On failure/timeout: keep the cached catalogue if we have one,
+    // otherwise fall through to the sample catalogue + Retry below.
   }
+  if (!live && !catalogueFromCache) products = SAMPLE;
   catalogueLoading = false;
   // Session refresh must not block the catalogue: run it in the background
   // (its own requests are timed) and refresh the nav/account when done.
@@ -439,6 +501,10 @@ document.addEventListener('keydown', (e) => {
 });
 
 function renderShop() {
+  const noticeHtml = live || catalogueLoading ? ''
+    : catalogueFromCache
+      ? '<div class="notice">Showing the saved catalogue — live products could not be refreshed right now, so ordering is paused. <button type="button" class="secondary" onclick="retryInit()">Retry</button></div>'
+      : '<div class="notice">Preview catalogue — live products could not be loaded right now, so ordering is paused. <button type="button" class="secondary" onclick="retryInit()">Retry</button></div>';
   const looks = [1, 2, 3, 4, 5, 6, 7, 8];
   const ticker = settings && settings.ticker_text && !/VOID/i.test(settings.ticker_text)
     ? settings.ticker_text
@@ -452,9 +518,7 @@ function renderShop() {
   </div>
   <div class="ticker"><span>${esc(ticker)} ${esc(ticker)}</span></div>
   <div class="motion-strip" aria-hidden="true"><div class="motion-track">${[...looks, ...looks].map((n) => `<img draggable="false" loading="lazy" src="https://fgfhkeczgkvwykiolors.supabase.co/storage/v1/object/public/product-images/look-${n}.webp" alt="">`).join('')}</div></div>
-  ${live ? '' : catalogueLoading
-    ? '<div class="notice">Loading the catalogue…</div>'
-    : '<div class="notice">Preview catalogue — live products could not be loaded right now, so ordering is paused. <button type="button" class="secondary" onclick="retryInit()">Retry</button></div>'}
+  ${noticeHtml}
   <div class="section-head" id="drop"><h2>Shop all</h2><small>EXPLORE THE COLLECTION</small></div>
   <div class="toolbar">
     <input id="search" type="search" aria-label="Search products" placeholder="Search the catalogue" value="${esc(shopState.q)}" oninput="setShopSearch(this.value)">
@@ -482,7 +546,7 @@ function renderShop() {
   </div>
   <div class="filter-meta"><span id="result-count" role="status"></span>
     <button type="button" class="secondary clear-filters ${filtersActive() ? '' : 'hidden'}" id="clear-filters" onclick="clearShopFilters()">Clear all filters</button></div>
-  <div class="grid" id="catalog"></div>
+  <div class="grid" id="catalog"${catalogueLoading && !products.length ? ' aria-busy="true" aria-label="Loading products"' : ''}></div>
   <div id="offers">${offersCardsHtml()}</div>`;
   catalog();
 }
@@ -531,9 +595,22 @@ function productCardHtml(p) {
       aria-label="Add ${esc(p.name)} to bag" onclick="addToBag('${esc(p.id)}')">+</button>
   </div></article>`;
 }
+function skeletonCardsHtml() {
+  return Array.from({ length: 8 }, () => `<article class="product skeleton-card" aria-hidden="true">
+    <div class="skeleton-block skeleton-img"></div>
+    <div class="skeleton-block skeleton-line"></div>
+    <div class="skeleton-block skeleton-line short"></div>
+  </article>`).join('');
+}
 function catalog() {
   const grid = $('catalog');
   if (!grid) return;
+  if (catalogueLoading && !products.length) {
+    const countEl = $('result-count');
+    if (countEl) countEl.textContent = 'Loading products…';
+    grid.innerHTML = skeletonCardsHtml();
+    return;
+  }
   const list = visibleProducts();
   const count = $('result-count');
   if (count) count.textContent = list.length === products.length
@@ -734,7 +811,15 @@ function renderProduct() {
   const prod = products.find((x) => x.id === currentProductId);
   if (!prod) {
     $('app').innerHTML = catalogueLoading
-      ? '<h1>Loading the catalogue…</h1><p class="muted">One moment.</p>'
+      ? `<button class="secondary" onclick="show('shop')">← Back</button>
+        <div class="pdp" aria-busy="true" aria-label="Loading product">
+          <div class="skeleton-block skeleton-pdp-img" aria-hidden="true"></div>
+          <div aria-hidden="true">
+            <div class="skeleton-block skeleton-line"></div>
+            <div class="skeleton-block skeleton-line short"></div>
+            <div class="skeleton-block skeleton-line"></div>
+          </div>
+        </div>`
       : '<h1>Product not found</h1><button onclick="show(\'shop\')">Back to shop</button>';
     return;
   }
