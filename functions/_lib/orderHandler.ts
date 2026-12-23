@@ -34,6 +34,9 @@ function friendlyRpcError(message: string): string {
   if (message.includes('product_unavailable') || message.includes('variant_not_found')) {
     return 'An item in your bag is no longer available. Please review your bag.';
   }
+  if (message.includes('promo_already_used')) {
+    return 'This promo code has already been used. Please remove it and try again.';
+  }
   if (message.includes('missing_customer_fields')) {
     return 'Please fill in name, phone, address, city and PIN code.';
   }
@@ -168,6 +171,7 @@ export async function handleCreateOrder(
       mergedItems,
       method,
       String(payload.promo_code ?? '').slice(0, 40),
+      customerUserId,
     );
   } catch (err) {
     return fail(friendlyRpcError(err instanceof Error ? err.message : ''), 409);
@@ -189,6 +193,7 @@ export async function handleCreateOrder(
       subtotal_paise: order.subtotal_paise,
       discount_paise: order.discount_paise,
       shipping_paise: order.shipping_paise,
+      promo_applied: order.promo_applied === true,
       payment_method: 'cod',
       payment_status: order.payment_status,
       status: order.status,

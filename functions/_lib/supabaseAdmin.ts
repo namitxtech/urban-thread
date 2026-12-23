@@ -35,6 +35,7 @@ export interface CreatedOrder {
   subtotal_paise: number;
   discount_paise: number;
   shipping_paise: number;
+  promo_applied?: boolean;
   payment_method: string;
   payment_status: string;
   status: string;
@@ -46,13 +47,42 @@ export function createOrderRpc(
   items: { variant_id: string; quantity: number }[],
   paymentMethod: 'cod' | 'razorpay',
   promoCode: string,
+  customerUserId: string | null = null,
 ): Promise<CreatedOrder> {
   return rpc<CreatedOrder>(env, 'create_order', {
     p_customer: customer,
     p_items: items,
     p_payment_method: paymentMethod,
     p_promo_code: promoCode,
+    p_customer_user_id: customerUserId,
   });
+}
+
+export interface SpinResult {
+  label: string;
+  segment_index: number;
+  code: string | null;
+  percent: number;
+  free_shipping: boolean;
+  redeemed: boolean;
+  already_spun: boolean;
+}
+
+/** One spin per account, enforced in the DB (spin_results primary key). */
+export function spinWheelRpc(env: Env, userId: string): Promise<SpinResult> {
+  return rpc<SpinResult>(env, 'spin_wheel', { p_user_id: userId });
+}
+
+export interface PromoValidation {
+  valid: boolean;
+  redeemed?: boolean;
+  percent?: number;
+  free_shipping?: boolean;
+}
+
+/** Preview a single-use code's value without redeeming it. */
+export function validatePromoRpc(env: Env, code: string): Promise<PromoValidation> {
+  return rpc<PromoValidation>(env, 'validate_promo', { p_code: code });
 }
 
 export function cancelOrderRpc(env: Env, orderId: string) {

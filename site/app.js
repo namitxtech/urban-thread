@@ -1008,21 +1008,26 @@ function totals(promoCode) {
   const tier = tierOffer(subtotal);
   const tierDiscount = tier.applied ? Math.min(tier.applied.offPaise, subtotal) : 0;
   let discount = 0;
-  const spinPercents = { SPIN5: 5, SPIN10: 10, SPIN15: 15 };
   const code = promoCode ? promoCode.trim().toUpperCase() : '';
-  if (spinPercents[code]) {
-    discount = Math.floor(subtotal * spinPercents[code] / 100);
+  // Spin codes are unique single-use codes issued by the server; their
+  // value is previewed from the server validation cached in ut-promo-meta
+  // (see validatePromoCode). No usable promo code lives in this file.
+  const meta = load('ut-promo-meta', null);
+  const metaOk = !!(code && meta && meta.code === code && meta.valid);
+  const freeShipping = metaOk && meta.free_shipping === true;
+  if (metaOk && meta.percent) {
+    discount = Math.floor(subtotal * meta.percent / 100);
   } else if (settings && code && code === String(settings.promo_code || '').toUpperCase()) {
     discount = Math.floor(subtotal * (settings.promo_percent || 0) / 100);
   }
   const threshold = (settings && settings.free_shipping_threshold_paise) ?? 199900;
   const fee = (settings && settings.shipping_fee_paise) ?? 9900;
-  const shipping = subtotal === 0 || code === 'FREEDEL' || subtotal - discount - tierDiscount >= threshold ? 0 : fee;
+  const shipping = subtotal === 0 || freeShipping || subtotal - discount - tierDiscount >= threshold ? 0 : fee;
   const cappedDiscount = Math.min(discount, Math.max(0, subtotal - tierDiscount));
-  const promoApplied = cappedDiscount > 0 || code === 'FREEDEL';
+  const promoApplied = cappedDiscount > 0 || freeShipping;
   return { subtotal, discount: cappedDiscount, tierDiscount, tier, shipping,
     promoCode: code, promoApplied,
-    promoInvalid: !!code && !promoApplied && code.length >= 5,
+    promoInvalid: !!code && !promoApplied && !!(meta && meta.code === code && meta.valid === false),
     total: subtotal - cappedDiscount - tierDiscount + shipping };
 }
 
@@ -1107,9 +1112,34 @@ function confirmCheckoutMobile(e) {
   renderBag();
 }
 // Re-render totals when promo changes without wiping typed form fields.
+let promoValidateTimer = null;
+function validatePromoCode(code) {
+  clearTimeout(promoValidateTimer);
+  if (!code) { localStorage.removeItem('ut-promo-meta'); return; }
+  promoValidateTimer = setTimeout(async () => {
+    try {
+      const r = await fetch('/api/promo/validate', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code }),
+      });
+      const data = await r.json().catch(() => ({}));
+      if ((localStorage.getItem('ut-promo') || '') !== code) return;
+      localStorage.setItem('ut-promo-meta', JSON.stringify({
+        code, valid: data.valid === true,
+        percent: data.percent || 0, free_shipping: data.free_shipping === true,
+      }));
+      if (page === 'cart') renderBagKeepForm();
+    } catch { /* preview only — server still decides at order time */ }
+  }, 450);
+}
 function renderBagKeepForm() {
   const promoEl = $('promo');
-  if (promoEl) localStorage.setItem('ut-promo', promoEl.value.trim().toUpperCase());
+  if (promoEl) {
+    const code = promoEl.value.trim().toUpperCase();
+    localStorage.setItem('ut-promo', code);
+    const meta = load('ut-promo-meta', null);
+    if (!meta || meta.code !== code) validatePromoCode(code);
+  }
   const form = $('checkout');
   const values = form ? Object.fromEntries(new FormData(form)) : {};
   renderBag();
@@ -1188,6 +1218,7 @@ async function checkout(e) {
   const finishOrder = () => {
     bag = bag.filter((i) => !orderedVariantIds.has(i.variantId));
     localStorage.removeItem('ut-promo');
+    localStorage.removeItem('ut-promo-meta');
     customerOrders = null;
     saveBag();
   };
@@ -1219,7 +1250,7 @@ async function checkout(e) {
     if (!r.ok) throw new Error(data.error || 'Could not place your order. Please try again.');
     if (method === 'cod') {
       lastOrder = { ...data, items: orderedItems,
-        promoNotApplied: !!enteredPromo && enteredPromo !== 'FREEDEL' && !(data.discount_paise > 0) };
+        promoNotApplied: !!enteredPromo && data.promo_applied !== true };
       placingOrder = false;
       finishOrder();
       renderBag(); window.scrollTo(0, 0);
@@ -1488,24 +1519,57 @@ async function customerLogout() {
   show('shop');
 }
 
-/* ── Spin the wheel (one spin per logged-in user) ─────────────────────── */
-// Weights are percentages of all spins and must add up to 100.
-// Free Delivery is deliberately rare: ~1 in 10 spins.
+/* ── Spin the wheel (server-side, one spin per account) ───────────────── */
+// Segment order must match segment_index in the spin_wheel RPC. The server
+// picks the prize and issues a unique single-use code; this file contains
+// no usable promo code.
 const SPIN_SEGMENTS = [
-  { label: 'Free Delivery', code: 'FREEDEL', weight: 10, color: '#171717', text: '#fff' },
-  { label: '10% OFF', code: 'SPIN10', weight: 20, color: '#e9e7e1', text: '#171717' },
-  { label: 'Better Luck Next Time', code: '', weight: 35, color: '#fff', text: '#777' },
-  { label: '15% OFF', code: 'SPIN15', weight: 10, color: '#d8d3c8', text: '#171717' },
-  { label: '5% OFF', code: 'SPIN5', weight: 25, color: '#f3f1ec', text: '#171717' },
+  { label: 'Free Delivery', color: '#171717', text: '#fff' },
+  { label: '10% OFF', color: '#e9e7e1', text: '#171717' },
+  { label: 'Better Luck Next Time', color: '#fff', text: '#777' },
+  { label: '15% OFF', color: '#d8d3c8', text: '#171717' },
+  { label: '5% OFF', color: '#f3f1ec', text: '#171717' },
 ];
 function spinKey() { return 'ut-spin-' + (customer ? (customer.user.id || customer.user.email) : 'guest'); }
 function spinResult() { try { return JSON.parse(localStorage.getItem(spinKey())); } catch { return null; } }
+function saveSpinResult(r) {
+  localStorage.setItem(spinKey(), JSON.stringify(r));
+  if (r.code && !r.redeemed) {
+    localStorage.setItem('ut-promo', r.code);
+    localStorage.setItem('ut-promo-meta', JSON.stringify({
+      code: r.code, valid: true,
+      percent: r.percent || 0, free_shipping: r.free_shipping === true,
+    }));
+  }
+}
+let spinStateFetchedFor = null;
+async function fetchSpinState() {
+  if (!customer || spinStateFetchedFor === spinKey()) return;
+  spinStateFetchedFor = spinKey();
+  try {
+    await refreshCustomer();
+    const r = await fetch('/api/spin', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + customer.access_token },
+    });
+    if (!r.ok) return;
+    const data = await r.json().catch(() => null);
+    // Only adopt a stored result; a fresh spin happens via the Spin button.
+    if (data && data.already_spun) {
+      saveSpinResult({ label: data.label, code: data.code || '',
+        percent: data.percent || 0, free_shipping: data.free_shipping === true,
+        redeemed: data.redeemed === true, at: new Date().toISOString() });
+      if (page === 'account') renderAccount();
+    }
+  } catch { /* wheel still usable; server enforces one spin regardless */ }
+}
 function wheelHtml() {
   const seg = 360 / SPIN_SEGMENTS.length;
   const gradient = SPIN_SEGMENTS.map((x, i) => `${x.color} ${i * seg}deg ${(i + 1) * seg}deg`).join(',');
   const labels = SPIN_SEGMENTS.map((x, i) =>
     `<span style="color:${x.text};transform:rotate(${i * seg - 90}deg) translate(18%,-50%)">${esc(x.label)}</span>`).join('');
   const done = customer ? spinResult() : null;
+  if (customer && !done) fetchSpinState();
   return `<h2>Spin the wheel 🎡</h2>
   <p class="muted">One spin per account. Win free delivery or up to 15% off.</p>
   <div class="wheel-wrap">
@@ -1519,9 +1583,10 @@ function wheelHtml() {
 }
 function spinResultHtml(r) {
   if (!r.code) return '<p class="spin-result">Better luck next time 🍀</p>';
+  if (r.redeemed) return `<p class="spin-result">You won ${esc(r.label)} — code already used ✓</p>`;
   return `<p class="spin-result">You won ${esc(r.label)}!</p>
     <div class="spin-code">${esc(r.code)}</div>
-    <p class="muted">Use this promo code at checkout — it is already saved to your bag.</p>
+    <p class="muted">Your personal one-time code — already saved to your bag. It works once, then it stops.</p>
     <button class="secondary" onclick="copySpinCode('${esc(r.code)}')">Copy code</button>
     <button onclick="show('shop')">Shop now</button>`;
 }
@@ -1530,32 +1595,45 @@ async function copySpinCode(code) {
   catch { toast('Code: ' + code); }
 }
 let spinning = false;
-function spinWheel() {
+async function spinWheel() {
   if (!customer || spinResult() || spinning) return;
   spinning = true;
   const keyAtStart = spinKey();
   const userAtStart = customer.user.id || customer.user.email;
   const btn = $('spin-btn');
   if (btn) btn.disabled = true;
-  // Weighted pick (weights above), then rotate the wheel to that segment.
-  let roll = Math.random() * SPIN_SEGMENTS.reduce((s, x) => s + x.weight, 0);
-  let index = 0;
-  while (roll >= SPIN_SEGMENTS[index].weight) { roll -= SPIN_SEGMENTS[index].weight; index++; }
+  let data;
+  try {
+    await refreshCustomer();
+    const r = await fetch('/api/spin', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + customer.access_token },
+    });
+    data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || 'Could not spin right now.');
+  } catch (ex) {
+    spinning = false;
+    if (btn) btn.disabled = false;
+    toast(ex.message || 'Could not spin right now. Please try again.');
+    return;
+  }
+  const index = Math.min(Math.max(data.segment_index || 0, 0), SPIN_SEGMENTS.length - 1);
   const seg = 360 / SPIN_SEGMENTS.length;
   const jitter = (Math.random() * 2 - 1) * (seg / 2 - 8);
   const wheel = $('wheel');
   if (wheel) wheel.style.transform = `rotate(${360 * 5 - index * seg + jitter}deg)`;
-  const won = SPIN_SEGMENTS[index];
   setTimeout(() => {
     spinning = false;
-    const result = { label: won.label, code: won.code, at: new Date().toISOString() };
+    const result = { label: data.label, code: data.code || '',
+      percent: data.percent || 0, free_shipping: data.free_shipping === true,
+      redeemed: data.redeemed === true, at: new Date().toISOString() };
     localStorage.setItem(keyAtStart, JSON.stringify(result));
     if (!customer || (customer.user.id || customer.user.email) !== userAtStart) return;
-    if (won.code) localStorage.setItem('ut-promo', won.code);
+    saveSpinResult(result);
     const out = $('spin-out');
     if (out) out.innerHTML = spinResultHtml(result);
     if (btn) btn.remove();
-  }, 4700);
+  }, data.already_spun ? 300 : 4700);
 }
 
 /* ── Admin (Supabase Auth + RLS) ──────────────────────────────────────── */

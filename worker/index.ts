@@ -4,6 +4,8 @@ import { onRequestPost as razorpayCreate } from '../functions/api/razorpay/creat
 import { onRequestPost as razorpayVerify } from '../functions/api/razorpay/verify';
 import { onRequestPost as razorpayWebhook } from '../functions/api/razorpay/webhook';
 import { onRequestPost as adminCancelOrder } from '../functions/api/admin/cancel-order';
+import { onRequestPost as spin } from '../functions/api/spin';
+import { onRequestPost as promoValidate } from '../functions/api/promo/validate';
 
 interface WorkerEnv extends Env {
   ASSETS: { fetch: (request: Request) => Promise<Response> };
@@ -15,6 +17,8 @@ const routes: Record<string, typeof orders> = {
   '/api/razorpay/verify': razorpayVerify,
   '/api/razorpay/webhook': razorpayWebhook,
   '/api/admin/cancel-order': adminCancelOrder,
+  '/api/spin': spin,
+  '/api/promo/validate': promoValidate,
 };
 
 export default {
