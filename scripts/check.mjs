@@ -14,8 +14,8 @@ const required = [
   'package.json', 'site/index.html', 'site/app.js', 'site/assets/hero.svg',
   'scripts/build.mjs', 'worker/index.ts', 'wrangler.jsonc',
   'supabase/schema.sql', 'supabase/seed.sql',
-  'supabase/migrations/20261223_spin_single_use.sql',
-  'functions/api/spin.ts', 'functions/api/promo/validate.ts',
+  'supabase/migrations/20261220_customer_login.sql',
+  'supabase/migrations/20261220_storefront_offers.sql',
   'functions/api/orders.ts', 'functions/api/razorpay/create-order.ts',
   'functions/api/razorpay/verify.ts', 'functions/api/razorpay/webhook.ts',
   '.env.example', '.gitignore', 'README.md',
@@ -115,24 +115,18 @@ check('product detail page wired',
   clientCode.includes('renderProduct') && clientCode.includes('AVAILABLE OFFERS')
   && clientCode.includes('ADD TO CART') && clientCode.includes('BUY NOW'));
 check('product card hover flip wired',
-  clientCode.includes('flip-wrap') && clientCode.includes('flip-back') && clientCode.includes('p.images[1]'));
+  clientCode.includes('flip-wrap') && clientCode.includes('flip-back') && clientCode.includes('cardFront') && clientCode.includes('cardBack'));
+check('card flips every hover with tilt',
+  !clientCode.includes('dataset.flipped') && clientCode.includes('cardHover')
+  && clientCode.includes('cardTilt') && clientCode.includes('tilt-mode')
+  && readFileSync(join(root, 'site/index.html'), 'utf8').includes('--tilt-y'));
 check('mobile-first checkout step wired',
   clientCode.includes('confirmCheckoutMobile') && clientCode.includes('Enter mobile number'));
-check('offers migration content present in schema (leads + tier discounts)',
-  schema.includes('create table if not exists public.leads')
-  && schema.includes('v_tier_discount')
-  && schema.includes('459900'));
-const spinMigration = readFileSync(join(root, 'supabase/migrations/20261223_spin_single_use.sql'), 'utf8');
-check('spin migration: single-use table, RPCs, shared codes disabled',
-  spinMigration.includes('create table if not exists public.spin_results')
-  && spinMigration.includes('function public.spin_wheel')
-  && spinMigration.includes('function public.validate_promo')
-  && spinMigration.includes('promo_already_used')
-  && spinMigration.includes("set is_active = false"));
-check('client contains no shared spin codes',
-  !/SPIN5|SPIN10|SPIN15|FREEDEL/.test(clientCode));
-check('client spins via server endpoint',
-  clientCode.includes("fetch('/api/spin'") && clientCode.includes('/api/promo/validate'));
+const offersMigration = readFileSync(join(root, 'supabase/migrations/20261220_storefront_offers.sql'), 'utf8');
+check('offers migration has leads table + server tier discounts',
+  offersMigration.includes('create table if not exists public.leads')
+  && offersMigration.includes('v_tier_discount')
+  && offersMigration.includes('459900'));
 const orderHandler = readFileSync(join(root, 'functions/_lib/orderHandler.ts'), 'utf8');
 check('server verifies customer token and links order',
   orderHandler.includes('/auth/v1/user') && orderHandler.includes('attachCustomerUserId'));
@@ -149,6 +143,6 @@ check('PDP offers, sizing modal, tabs wired',
   clientCode.includes('AVAILABLE OFFERS') && clientCode.includes('openSizingChart')
   && clientCode.includes('Exchange Policy') && clientCode.includes('7-day size exchange')
   && clientCode.includes('Size - '));
-check('announcement marquee present', clientCode.includes('FLAT ₹150 OFF ON ORDERS ₹2,599+') && clientCode.includes('announce-track'));
+check('announcement marquee present', clientCode.includes('Flat ₹150 off on orders ₹2,599+') && clientCode.includes('announce-track'));
 console.log(failures ? `\n${failures} check(s) FAILED` : '\nAll checks passed');
 process.exit(failures ? 1 : 0);

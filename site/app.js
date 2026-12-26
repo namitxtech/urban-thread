@@ -288,7 +288,7 @@ function renderShop() {
   </div>
   <div class="ticker"><span>${esc(ticker)} ${esc(ticker)}</span></div>
   <div class="motion-strip" aria-hidden="true"><div class="motion-track">${[...looks, ...looks].map((n) => `<img draggable="false" loading="lazy" src="https://fgfhkeczgkvwykiolors.supabase.co/storage/v1/object/public/product-images/look-${n}.webp" alt="">`).join('')}</div></div>
-  ${live ? '' : '<div class="notice">Preview catalogue — live products could not be loaded right now, so ordering is paused. Please check back shortly.</div>'}
+  ${live ? '' : '<div class="notice" role="alert">Preview catalogue — live products could not be loaded right now, so ordering is paused. Please check back shortly.<button type="button" onclick="location.reload()">Retry</button></div>'}
   <div class="section-head" id="drop"><h2>Shop all</h2><small>EXPLORE THE COLLECTION</small></div>
   <div class="toolbar"><input id="search" type="search" aria-label="Search products" placeholder="Search the catalogue" oninput="catalog()">
   <select id="filter" aria-label="Filter by collection" onchange="catalog()"><option value="">All collections</option>${[...new Set(products.map((p) => p.category))].map((c) => `<option>${esc(c)}</option>`).join('')}</select></div>
@@ -365,7 +365,7 @@ function catalog() {
   $('catalog').innerHTML = products
     .filter((p) => (p.name + ' ' + p.category + ' ' + p.badge + ' ' + p.description).toLowerCase().includes(q) && (!f || p.category === f))
     .map(productCardHtml).join('')
-    || '<p class="muted">No products found. Try a different search or collection.</p>';
+    || '<div class="empty-state" role="status"><p class="muted">No products found. Try a different search or collection.</p></div>';
 }
 function addToBag(productId) {
   lastOrder = null;
