@@ -317,6 +317,47 @@ button.secondary:hover{background:#f2f2f2;color:#171717}
   .card-sizes{gap:6px}
   .section-head small{display:block;font-size:11px}
 }
+
+/* ── Usability audit 3 preview (5 issues) ─────────────────────────────
+   1. Computed button styles unified: one size/type scale for every
+      button on shop page. Remaining intentional variants (4):
+      primary (Bag/hero/Add to bag), secondary (Shop/Login),
+      pill (size), ghost (logo/product name). Icon-circle removed. */
+button,nav button,.hero button,.product button{font-size:13px;font-weight:700;
+  letter-spacing:.06em;text-transform:uppercase;border-radius:6px;padding:12px 20px}
+button.secondary{padding:12px 20px}
+.card-name-btn,button.logo{background:none;border:0;color:#171717;border-radius:6px;
+  padding:8px;font-weight:500;letter-spacing:0;text-transform:none}
+.card-name-btn{font-size:15px;text-align:left}
+.size-pill{font-size:13px;font-weight:500;border-radius:999px;padding:9px 10px;
+  letter-spacing:0;text-transform:none}
+.size-pill.active{font-weight:700}
+/* 2+4. Labeled Add to bag: own full-width row, pinned to card bottom.
+   Size row wraps independently above it, so position is identical for
+   4-size and 6-size (sweatpants) cards. */
+.product{display:flex;flex-direction:column}
+.card-sizes{margin-bottom:10px}
+.card-add{display:block;width:100%;min-height:44px;margin-top:auto;
+  background:#171717;color:#fff;border:1px solid #171717;border-radius:6px;
+  padding:12px 20px;font-size:13px;font-weight:700;letter-spacing:.06em;
+  text-transform:uppercase;box-shadow:none}
+.card-add:hover{background:#333;color:#fff;box-shadow:none}
+.card-add:disabled{opacity:.35;cursor:not-allowed}
+/* 3. Ticker sentence case (text from DB store_settings.ticker_text;
+   deploy updates that value + fallback below). No forced caps. */
+.ticker{text-transform:none;letter-spacing:.02em;font-weight:600}
+/* 5. Explore label grouped with search/filter toolbar */
+.section-head{justify-content:flex-start}
+.toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.explore-label{font-size:13px;font-weight:700;color:#171717;white-space:nowrap}
+@media(max-width:650px){
+  nav button{font-size:13px;padding:12px 10px}
+  header strong{font-size:18px}
+  button.logo{padding:8px 0}
+  .size-pill{font-size:13px}
+  .card-add{width:100%;min-height:44px}
+  .explore-label{flex-basis:100%}
+}
 </style></head>
 <body>
 <div class="announce" aria-label="Flat 150 rupees off on orders of 2599 rupees or more"><div class="announce-track"><span>Flat ₹150 off on orders ₹2,599+</span><span>Flat ₹150 off on orders ₹2,599+</span><span>Flat ₹150 off on orders ₹2,599+</span><span>Flat ₹150 off on orders ₹2,599+</span><span>Flat ₹150 off on orders ₹2,599+</span><span>Flat ₹150 off on orders ₹2,599+</span><span>Flat ₹150 off on orders ₹2,599+</span><span>Flat ₹150 off on orders ₹2,599+</span></div></div>

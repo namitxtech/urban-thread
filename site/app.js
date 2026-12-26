@@ -278,7 +278,7 @@ function renderShop() {
   const looks = [1, 2, 3, 4, 5, 6, 7, 8];
   const ticker = settings && settings.ticker_text && !/VOID/i.test(settings.ticker_text)
     ? settings.ticker_text
-    : 'NEW COLLECTION / EVERYDAY ESSENTIALS / CASH ON DELIVERY / DISCOVER YOUR STYLE /';
+    : 'New drop live ✦ Free shipping over ₹1,999 ✦ COD available ✦ Use URBAN10 for 10% off ✦';
   $('app').innerHTML = `
   <div class="hero">
     <div class="motion-stage" aria-hidden="true">${looks.map((n, i) => `<img draggable="false" ${i ? 'loading="lazy"' : ''} src="https://fgfhkeczgkvwykiolors.supabase.co/storage/v1/object/public/product-images/look-${n}.webp" alt="" style="--i:${i}">`).join('')}</div>
@@ -289,8 +289,8 @@ function renderShop() {
   <div class="ticker"><span>${esc(ticker)} ${esc(ticker)}</span></div>
   <div class="motion-strip" aria-hidden="true"><div class="motion-track">${[...looks, ...looks].map((n) => `<img draggable="false" loading="lazy" src="https://fgfhkeczgkvwykiolors.supabase.co/storage/v1/object/public/product-images/look-${n}.webp" alt="">`).join('')}</div></div>
   ${live ? '' : '<div class="notice" role="alert">Preview catalogue — live products could not be loaded right now, so ordering is paused. Please check back shortly.<button type="button" onclick="location.reload()">Retry</button></div>'}
-  <div class="section-head" id="drop"><h2>Shop all</h2><small>EXPLORE THE COLLECTION</small></div>
-  <div class="toolbar"><input id="search" type="search" aria-label="Search products" placeholder="Search the catalogue" oninput="catalog()">
+  <div class="section-head" id="drop"><h2>Shop all</h2></div>
+  <div class="toolbar"><span class="explore-label">Explore the collection</span><input id="search" type="search" aria-label="Search products" placeholder="Search the catalogue" oninput="catalog()">
   <select id="filter" aria-label="Filter by collection" onchange="catalog()"><option value="">All collections</option>${[...new Set(products.map((p) => p.category))].map((c) => `<option>${esc(c)}</option>`).join('')}</select></div>
   <div class="grid" id="catalog"></div>`;
   catalog();
@@ -356,9 +356,10 @@ function productCardHtml(p) {
       class="size-pill ${sel && v.id === sel.id ? 'active' : ''} ${v.stock <= 0 ? 'soldout' : ''}"
       ${v.stock <= 0 ? 'disabled' : ''} aria-label="Size ${esc(v.size)}${v.stock <= 0 ? ' sold out' : ''}"
       onclick="selectCardSize('${esc(p.id)}','${esc(v.id)}',this)">${esc(v.size)}</button>`).join('')}
-    <button type="button" class="card-add" ${anyStock ? '' : 'disabled'}
-      aria-label="Add ${esc(p.name)} to bag" onclick="addToBag('${esc(p.id)}')">+</button>
-  </div></article>`;
+  </div>
+  <button type="button" class="card-add" ${anyStock ? '' : 'disabled'}
+    aria-label="Add ${esc(p.name)} to bag" onclick="addToBag('${esc(p.id)}')">Add to bag</button>
+  </article>`;
 }
 function catalog() {
   const q = $('search').value.trim().toLowerCase(), f = $('filter').value;

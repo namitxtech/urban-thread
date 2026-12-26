@@ -131,9 +131,10 @@ const orderHandler = readFileSync(join(root, 'functions/_lib/orderHandler.ts'), 
 check('server verifies customer token and links order',
   orderHandler.includes('/auth/v1/user') && orderHandler.includes('attachCustomerUserId'));
 
-check('shop grid card: save badge, size pills, + add button',
+check('shop grid card: save badge, size pills, labeled Add to bag button',
   clientCode.includes('card-save') && clientCode.includes('size-pill')
-  && clientCode.includes('card-add') && clientCode.includes('selectCardSize'));
+  && clientCode.includes('card-add') && clientCode.includes('>Add to bag</button>')
+  && clientCode.includes('selectCardSize'));
 check('compare-at display derivation present (display only)',
   clientCode.includes('compareAtDisplay') && clientCode.includes('1.35'));
 check('PDP gallery arrows + thumbs + sticky bar wired',
