@@ -358,6 +358,23 @@ button.secondary{padding:12px 20px}
   .card-add{width:100%;min-height:44px}
   .explore-label{flex-basis:100%}
 }
+
+/* ── Mobile single-grid (user request 2026-12-26) ─────────────────────
+   Size buttons smaller (was 44x40 desktop / 40x40 phone from audit fix);
+   phone catalogue = single column, one full-width card per row.
+   Scoped to #catalog: PDP "You may also like" (.related-grid) keeps
+   its 2-column phone layout. */
+.card-sizes{gap:6px}
+.size-pill{min-width:38px;min-height:34px;padding:6px 8px;font-size:13px}
+.pdp-size{min-width:46px;min-height:38px;padding:8px 10px;font-size:13px}
+@media(max-width:650px){
+  #catalog{grid-template-columns:minmax(0,1fr);gap:36px}
+  #catalog .product{width:100%}
+  .size-pill{min-width:36px;min-height:34px;padding:6px 7px;font-size:13px}
+  .card-sizes{gap:6px}
+  .card-name{font-size:16px}
+  .card-price strong{font-size:16px}
+}
 </style></head>
 <body>
 <div class="announce" aria-label="Flat 150 rupees off on orders of 2599 rupees or more"><div class="announce-track"><span>Flat ₹150 off on orders ₹2,599+</span><span>Flat ₹150 off on orders ₹2,599+</span><span>Flat ₹150 off on orders ₹2,599+</span><span>Flat ₹150 off on orders ₹2,599+</span><span>Flat ₹150 off on orders ₹2,599+</span><span>Flat ₹150 off on orders ₹2,599+</span><span>Flat ₹150 off on orders ₹2,599+</span><span>Flat ₹150 off on orders ₹2,599+</span></div></div>
