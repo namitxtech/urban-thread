@@ -258,6 +258,65 @@ input,select,textarea{min-width:0}
 /* Usability preview: readable marquee + consistent nav casing */
 .announce{letter-spacing:.04em;font-weight:700}
 footer a{text-transform:uppercase;letter-spacing:.12em;font-size:12px}
+
+/* ── Usability audit 2 preview (7 issues) ─────────────────────────────
+   1. Button system consolidated to 5 shared styles via tokens.
+      Old → new mapping (class names unchanged, JS untouched):
+      primary black : button, .pdp-add, .drawer-buy, .pdp-sticky button,
+                      .modal-card form button, .hero button
+      secondary     : button.secondary, nav buttons
+      ghost/text    : .sizing-btn, .pdp-tab, .card-name-btn, button.logo
+      icon circle   : .card-add, .gallery-arrow, .modal-close
+      pill          : .size-pill, .size-btn, .qtybtn                      */
+:root{--btn-bg:#171717;--btn-fg:#fff;--btn-radius:6px;--btn-pad:12px 20px;
+  --btn-font:13px;--btn-outline:#d9d9d9;--badge-bg:#171717;--badge-fg:#fff}
+button{background:var(--btn-bg);color:var(--btn-fg);border:1px solid var(--btn-bg);
+  border-radius:var(--btn-radius);padding:var(--btn-pad);font-size:var(--btn-font);
+  font-weight:700;letter-spacing:.06em;text-transform:uppercase}
+button:hover{background:#333;color:#fff;transform:none;box-shadow:none}
+button.secondary{background:#fff;color:#171717;border-color:var(--btn-outline)}
+button.secondary:hover{background:#f2f2f2;color:#171717}
+.sizing-btn,.pdp-tab,.card-name-btn,button.logo{background:none;border:0;color:#171717;
+  padding:8px;text-transform:none;letter-spacing:0;font-weight:500}
+.pdp-tab{border-bottom:2px solid transparent;border-radius:0}
+.pdp-tab.active{border-bottom-color:#171717;font-weight:800}
+.card-add,.gallery-arrow,.modal-close{border-radius:50%;display:grid;place-items:center;padding:0}
+.size-pill,.size-btn,.qtybtn{border-radius:999px;background:#fff;color:#333;
+  border:1px solid var(--btn-outline);text-transform:none;letter-spacing:0;font-weight:500}
+/* 2. Add-to-bag: 44x44 hit area, visual circle 40px via inset shadow ring */
+.card-add{width:44px;height:44px;min-width:44px;background:#171717;color:#fff;
+  border:2px solid #fff;box-shadow:0 0 0 1px #171717;font-size:22px}
+.card-add:hover{background:#333;box-shadow:0 0 0 1px #333}
+/* 3. Ticker >=12px */
+.ticker{font-size:12px;padding:10px 0;letter-spacing:.08em}
+/* 4. Neutral save badge (red reserved for clearance: .card-save.clearance) */
+.card-save,.save-badge{background:var(--badge-bg);color:var(--badge-fg)}
+.card-save.clearance,.save-badge.clearance{background:#e01b22}
+/* 5. Section head: align EXPLORE with grid edge + heading baseline */
+.section-head{align-items:baseline;margin-top:26px}
+.section-head small{letter-spacing:.12em;font-size:12px;text-align:right}
+/* 6. Size pills: bigger, spaced, clear selected */
+.card-sizes{gap:8px}
+.size-pill{min-width:44px;min-height:40px;padding:9px 10px;font-size:14px}
+.size-pill.active{background:#171717;color:#fff;border-color:#171717;font-weight:700}
+.size-pill:hover{background:#f2f2f2;color:#111}
+.size-pill.active:hover{background:#333;color:#fff}
+/* 7. Compact hero: products above the fold */
+.hero{min-height:0;padding:26px 5%}
+.hero h1{font-size:clamp(34px,4.5vw,58px);margin:8px 0}
+.hero p{margin:0}
+.hero button{margin-top:14px}
+.motion-stage{width:42%}
+@media(max-width:650px){
+  .hero{min-height:0;padding:22px 20px}
+  .hero h1{font-size:38px}
+  .hero{flex-direction:column;align-items:stretch}.motion-stage{position:relative;width:100%;height:220px;order:2}
+  .hero-copy{width:100%}
+  .card-add{width:44px;height:44px;min-width:44px}
+  .size-pill{min-width:40px;min-height:40px;padding:8px 6px;font-size:13px}
+  .card-sizes{gap:6px}
+  .section-head small{display:block;font-size:11px}
+}
 </style></head>
 <body>
 <div class="announce" aria-label="Flat 150 rupees off on orders of 2599 rupees or more"><div class="announce-track"><span>Flat ₹150 off on orders ₹2,599+</span><span>Flat ₹150 off on orders ₹2,599+</span><span>Flat ₹150 off on orders ₹2,599+</span><span>Flat ₹150 off on orders ₹2,599+</span><span>Flat ₹150 off on orders ₹2,599+</span><span>Flat ₹150 off on orders ₹2,599+</span><span>Flat ₹150 off on orders ₹2,599+</span><span>Flat ₹150 off on orders ₹2,599+</span></div></div>
