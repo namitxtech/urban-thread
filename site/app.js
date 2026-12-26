@@ -199,17 +199,16 @@ function normalize(p, i) {
     .map((v) => ({ id: v.id, size: v.size, stock: v.stock }))
     .sort((a, b) => 'XS S M L XL XXL'.split(' ').indexOf(a.size) - 'XS S M L XL XXL'.split(' ').indexOf(b.size));
   const gallery = [...new Set([p.image_url, ...(p.images || [])].filter(Boolean))];
-  /* Card flip/rotate: card shows the first gallery slide (flat print side —
-     back for back-print products, front otherwise) and hover/press flips
-     to the second slide (flat other side). Gallery order is flat print
-     side, flat other side, model front/back, highlights. */
+  /* Card flip/rotate: card shows model-front (images[0]) and hover/press
+     flips to model-back (images[1]). Gallery: flat, model front, model
+     back, highlights. */
   return {
     id: p.id, slug: p.slug, name: p.name, category: p.category || 'Collection',
     description: p.description || '', pricePaise: p.price_paise,
     compareAtPaise: p.compare_at_paise, badge: p.badge || '',
     images: gallery,
-    cardFront: gallery[0] || p.image_url,
-    cardBack: gallery[1] || null,
+    cardFront: (p.images && p.images[0]) || p.image_url,
+    cardBack: (p.images && p.images[1]) || null,
     image: p.image_url || (p.images && p.images[0]) || ('https://fgfhkeczgkvwykiolors.supabase.co/storage/v1/object/public/product-images/look-' + (((p.sort_order || i + 1) - 1) % 8 + 1) + '.webp'),
     isActive: p.is_active, sortOrder: p.sort_order || 0, variants,
   };
