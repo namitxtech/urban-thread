@@ -472,29 +472,66 @@ function gallerySwipe(endX){
   galleryTouchX = null;
   if (Math.abs(dx) > 40) galleryMove(dx < 0 ? 1 : -1);
 }
-const SIZE_CHART = [['XS',36,25,23],['S',38,26,24],['M',40,27,24.5],['L',42,28,25],['XL',44,29,25.5],['XXL',46,30,26]];
+/* Exact Unitee size charts per base article (scraped 2026-12-26 from
+   unitee.in catalogue Size Chart buttons; see
+   urban-threads-new-drop/stock-sync/size-charts-unitee-2026-12-26.md).
+   Rows: [size, ...measurements in inches]. */
+const SIZE_CHARTS = {
+  dualZip: { cols: ['Length','Chest','Shoulder'], rows: [['XS',24.5,50,23],['S',25.5,52,24],['M',26.5,54,25],['L',27.5,56,26],['XL',28,58,27]] },
+  boxyHoodie: { cols: ['Length','Chest','Shoulder'], rows: [['S',25.5,53,25.5],['M',26.5,55,27],['L',27.5,56,27],['XL',28,58,28]] },
+  distressed: { cols: ['Length','Chest','Shoulder'], rows: [['S',24,45,23],['M',25,47,24],['L',26,49,25],['XL',27,51,26]] },
+  joggers: { cols: ['Waist','Length','Bottom','Thigh'], rows: [['26',26,41.5,11,26],['28',28,42,11.25,27],['30',30,42.5,11.75,28],['32',32,43,12,29],['34',34,44,12.25,30],['36',36,45,12.75,31]] },
+  waffleRaglan: { cols: ['Length','Chest','Shoulder'], rows: [['S',23.5,44,23],['M',24.5,46,24],['L',25.5,48,25],['XL',26.5,50,26],['XXL',27.5,52,27]] },
+  raglan: { cols: ['Length','Chest','Shoulder'], rows: [['S',24,45,23],['M',25,47,24],['L',26,49,25],['XL',27,51,26]] },
+  waffleOversized: { cols: ['Length','Chest','Shoulder'], note: 'Tolerance ±2 inches.', rows: [['S',24,45,23],['M',25,47,24],['L',26,49,25],['XL',27,51,26],['XXL',28,53,27]] },
+  henley: { cols: ['Chest','Length','Sleeve'], note: 'Tolerance ±1 inch.', rows: [['S',42,23,23],['M',44,24,23.5],['L',46,25,24],['XL',48,26,24.5]] },
+  boxyTee: { cols: ['Chest','Length'], rows: [['S',46,24],['M',48,25],['L',50,26],['XL',52,27],['XXL',54,28]] },
+};
+/* Urban Threads product -> Unitee base article chart (urban-to-base.json). */
+const PRODUCT_SIZE_CHART = {
+  'Leopard Star Maroon Zip Hoodie': 'dualZip',
+  'Lily Vine Maroon Zip Hoodie': 'dualZip',
+  'Star Boy Aqua Zip Hoodie': 'dualZip',
+  'Addicted Cream Zip Hoodie': 'dualZip',
+  'Lily Vine Black Zip Hoodie': 'dualZip',
+  'Five Star Black Hoodie': 'boxyHoodie',
+  'Five Star Royal Blue Hoodie': 'boxyHoodie',
+  'Everyday Aesthetics Mousse Hoodie': 'boxyHoodie',
+  'Hug Me Black Hoodie': 'boxyHoodie',
+  'Hug Me Mousse Hoodie': 'boxyHoodie',
+  'Want Magic Distressed Hoodie': 'distressed',
+  'After Hours Distressed Hoodie': 'distressed',
+  'Problems Distressed Hoodie': 'distressed',
+  'Kiss Mark Baggy Sweatpants': 'joggers',
+  'Red Star Baggy Sweatpants': 'joggers',
+  'Ink Mark Raglan Waffle': 'waffleRaglan',
+  'Never Luck Camo Waffle': 'waffleRaglan',
+  'Camo Raglan Waffle': 'waffleRaglan',
+  'Miss You Raglan Waffle': 'waffleRaglan',
+  'Icon Energy Raglan Waffle': 'waffleRaglan',
+  'Born Iconic Raglan Tee': 'raglan',
+  'Think Of Me Raglan Tee': 'raglan',
+  'Never Lose Raglan Tee': 'raglan',
+  'Judged By God Acidwash Waffle': 'waffleOversized',
+  'Pink Ombre Waffle Full Sleeve': 'waffleOversized',
+  'Blue Ombre Waffle Full Sleeve': 'waffleOversized',
+  'Written In Stars Henley': 'henley',
+  'Want Magic Ombre Boxy Tee': 'boxyTee',
+  'Midnight Ombre Boxy Tee': 'boxyTee',
+};
 function sizingModalHtml(prod) {
-  const have = new Set(((prod && prod.variants) || []).map((v) => v.size));
-  const rows = SIZE_CHART.filter(([sz]) => have.has(sz));
-  const shown = rows.length ? rows : SIZE_CHART;
-  const cat = ((prod && prod.category) || '').toLowerCase();
-  // The chest/length/sleeve table is wrong for baby tees and bottoms and we
-  // have no verified measurements for them — give fit guidance instead of
-  // misleading numbers.
-  const guidance = cat.includes('baby')
-    ? 'Fitted, cropped fit. Pick your usual size, or size up for a less fitted look.'
-    : (cat.includes('bottom') || cat.includes('pant') || cat.includes('jogger') || cat.includes('sweatpant'))
-      ? 'Baggy fit with an elastic waistband and drawstring. Pick your usual size; between sizes, size up for a more relaxed fit.'
-      : '';
+  const have = new Set(((prod && prod.variants) || []).map((v) => String(v.size)));
+  const chart = SIZE_CHARTS[PRODUCT_SIZE_CHART[prod && prod.name]] || SIZE_CHARTS.boxyHoodie;
+  const rows = chart.rows.filter(([sz]) => have.has(sz));
+  const shown = rows.length ? rows : chart.rows;
   return `<div id="sizing-modal" class="modal-backdrop hidden" onclick="if(event.target===this)closeSizingChart()">
     <div class="modal-card sizing-card" role="dialog" aria-modal="true" aria-label="Sizing chart">
       <button type="button" class="modal-close secondary" aria-label="Close sizing chart" onclick="closeSizingChart()">✕</button>
       <h2>Sizing chart</h2>
-      ${guidance ? `<p>${guidance}</p><p class="muted">Sizes available: ${shown.map(([sz]) => sz).join(', ')}.</p>`
-        : `<p class="muted">Measurements in inches. Between sizes? Size up for a relaxed fit.</p>
-      <table class="size-table"><tr><th>Size</th><th>Chest</th><th>Length</th><th>Sleeve</th></tr>
-      ${shown.map(([sz,c,l,sl]) => `<tr><td>${sz}</td><td>${c}</td><td>${l}</td><td>${sl}</td></tr>`).join('')}
-      </table>`}
+      <p class="muted">Measurements in inches.${chart.note ? ' ' + chart.note : ''} Between sizes? Size up for a relaxed fit.</p>
+      <table class="size-table"><tr><th>Size</th>${chart.cols.map((c) => `<th>${c}</th>`).join('')}</tr>
+      ${shown.map((row) => `<tr>${row.map((cell) => `<td>${cell}</td>`).join('')}</tr>`).join('')}
+      </table>
       </div></div>`;
 }
 function openSizingChart(){ const m=$('sizing-modal'); if(m){ m.classList.remove('hidden'); document.body.style.overflow='hidden'; } }
