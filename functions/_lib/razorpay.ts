@@ -30,6 +30,9 @@ export async function createRazorpayOrder(
   if (!res.ok || !data.id) {
     throw new Error(data.error?.description || 'Razorpay order creation failed');
   }
+  if (data.amount !== amountPaise || (data.currency && data.currency !== 'INR')) {
+    throw new Error('Razorpay order amount mismatch. Please try again.');
+  }
   return { id: data.id, amount: data.amount ?? amountPaise, currency: data.currency ?? 'INR' };
 }
 

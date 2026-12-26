@@ -78,14 +78,14 @@ const clientCode = ['site/index.html', 'site/app.js']
 check('client code never references service-role/secret env', !/SERVICE_ROLE|RAZORPAY_KEY_SECRET|WEBHOOK_SECRET/.test(clientCode));
 check('storefront is Urban Threads', clientCode.includes('URBAN') && clientCode.includes('THREADS'));
 check('storefront loads runtime config', clientCode.includes('/api/config'));
-check('checkout posts COD/razorpay orders to /api/orders',
-  clientCode.includes("payment_method: method === 'razorpay' ? 'razorpay' : 'cod'")
+check('checkout posts Pay Online orders to /api/orders (COD removed)',
+  clientCode.includes("payment_method: 'razorpay'") && !clientCode.includes('Cash on delivery')
   && clientCode.includes('/api/orders'));
 check('client gates Pay Online on config.razorpayEnabled',
   clientCode.includes('config.razorpayEnabled === true') && clientCode.includes('Pay Online (UPI / cards)'));
 check('client lazy-loads Razorpay checkout.js',
   clientCode.includes('https://checkout.razorpay.com/v1/checkout.js') && clientCode.includes('loadRazorpayCheckout'));
-check('checkout can post razorpay orders', clientCode.includes("? 'razorpay' : 'cod'"));
+check('checkout can post razorpay orders', clientCode.includes("/api/razorpay/cancel"));
 check('client verifies payment via /api/razorpay/verify', clientCode.includes('/api/razorpay/verify'));
 const workerCode = readFileSync(join(root, 'worker/index.ts'), 'utf8');
 check('worker serves GET /api/config with anon key only',

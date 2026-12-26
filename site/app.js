@@ -278,7 +278,7 @@ function renderShop() {
   const looks = [1, 2, 3, 4, 5, 6, 7, 8];
   const ticker = settings && settings.ticker_text && !/VOID/i.test(settings.ticker_text)
     ? settings.ticker_text
-    : 'New drop live ✦ Free shipping over ₹1,999 ✦ COD available ✦ Use URBAN10 for 10% off ✦';
+    : 'New drop live ✦ Free shipping over ₹1,999 ✦ Pay online (UPI / cards) ✦ Use URBAN10 for 10% off ✦';
   $('app').innerHTML = `
   <div class="hero">
     <div class="motion-stage" aria-hidden="true">${looks.map((n, i) => `<img draggable="false" ${i ? 'loading="lazy"' : ''} src="https://fgfhkeczgkvwykiolors.supabase.co/storage/v1/object/public/product-images/look-${n}.webp" alt="" style="--i:${i}">`).join('')}</div>
@@ -639,7 +639,7 @@ function renderProduct() {
         <button class="pdp-add" ${anyStock ? '' : 'disabled'} onclick="addFromPdp(false)">${anyStock ? 'ADD TO CART' : 'SOLD OUT'}</button>
         <button class="secondary" ${anyStock ? '' : 'disabled'} onclick="addFromPdp(true)">BUY NOW</button>
       </div>
-      <p class="muted">Cash on delivery available${razorpayEnabled() ? ' · Pay Online (UPI / cards)' : ''}.</p>
+      <p class="muted">${razorpayEnabled() ? 'Pay Online (UPI / cards)' : 'Online payment coming soon'}.</p>
       ${pdpTabsHtml(prod)}
     </div>
   </div>
@@ -797,7 +797,7 @@ function renderBag() {
     ${t.tierDiscount ? `<div><span>Offer ${esc(t.tier.applied.code)} auto-applied</span><span>−${money(t.tierDiscount)}</span></div>` : ''}
     ${t.discount ? `<div><span>Promo discount</span><span>−${money(t.discount)}</span></div>` : ''}
     <div><span>Shipping</span><span>${t.shipping ? money(t.shipping) : 'Free'}</span></div>
-    <div class="grand"><span>${razorpayEnabled() ? 'Total' : 'Pay on delivery'}</span><span>${money(t.total)}</span></div>
+    <div class="grand"><span>Total</span><span>${money(t.total)}</span></div>
     <p class="muted">Final total is confirmed by the store when you place the order.</p>
   </div>
   ${checkoutMobileConfirmed ? '' : `
@@ -813,10 +813,8 @@ function renderBag() {
     <p class="muted">No OTP needed right now — we use this number to confirm your order.</p>
   </form>`}
   <form id="checkout" onsubmit="checkout(event)" class="${checkoutMobileConfirmed ? '' : 'hidden'}">
-    <h2 style="margin-top:0">${razorpayEnabled() ? 'Checkout' : 'Cash on delivery'}</h2>
-    ${razorpayEnabled() ? `
-    <label class="checkrow"><input type="radio" name="payment_method" value="cod" checked onchange="paymentMethodChanged()"> Cash on delivery</label>
-    <label class="checkrow"><input type="radio" name="payment_method" value="razorpay" onchange="paymentMethodChanged()"> Pay Online (UPI / cards)</label>` : ''}
+    <h2 style="margin-top:0">Checkout</h2>
+    ${razorpayEnabled() ? '<p class="muted">Payment: Pay Online (UPI / cards)</p>' : '<p class="error">Online payment is temporarily unavailable. Please try again later.</p>'}
     ${customer ? `<p class="muted">Signed in as ${esc(customer.user.email)} — this order will appear in My orders.</p>`
       : '<p class="muted">Have an account? <a href="#account" onclick="show(\'account\');return false">Log in</a> to track this order.</p>'}
     <label>Full name<input name="name" required maxlength="120" autocomplete="name" value="${esc(customer ? customer.user.name || '' : (load('ut-lead', {}) || {}).name || '')}"></label>
@@ -831,7 +829,7 @@ function renderBag() {
     ${t.promoApplied ? `<p class="muted">Promo ${esc(t.promoCode)} applied ✓</p>` : ''}
     ${t.promoInvalid ? `<p class="error">Promo code ${esc(t.promoCode)} is not valid.</p>` : ''}
     <p class="error hidden" id="checkout-error"></p>
-    <button id="place-order" ${live ? '' : 'disabled'}>${live ? 'Place COD order' : 'Ordering paused — preview catalogue'}</button>
+    <button id="place-order" ${live ? '' : 'disabled'}>${live ? (razorpayEnabled() ? 'Pay Online' : 'Online payment unavailable') : 'Ordering paused — preview catalogue'}</button>
   </form>` : ''}`;
 }
 function confirmCheckoutMobile(e) {
@@ -875,12 +873,12 @@ function changeQty(variantId, delta) {
 function removeLine(variantId) { bag = bag.filter((i) => i.variantId !== variantId); saveBag(); if (page === 'cart') renderBagKeepForm(); }
 
 function orderButtonLabel(method) {
-  return method === 'razorpay' ? 'Pay Online' : 'Place COD order';
+  return 'Pay Online';
 }
 function paymentMethodChanged() {
   const selected = document.querySelector('input[name="payment_method"]:checked');
   const btn = $('place-order');
-  if (btn && live) btn.textContent = orderButtonLabel(selected ? selected.value : 'cod');
+  if (btn && live) btn.textContent = orderButtonLabel('razorpay');
 }
 
 let razorpayScriptPromise = null;
@@ -890,8 +888,8 @@ function loadRazorpayCheckout() {
     razorpayScriptPromise = new Promise((resolve, reject) => {
       const script = document.createElement('script');
       script.src = 'https://checkout.razorpay.com/v1/checkout.js';
-      script.onload = () => (window.Razorpay ? resolve() : reject(new Error('Online payment could not be loaded. Please try again or choose Cash on delivery.')));
-      script.onerror = () => reject(new Error('Online payment could not be loaded. Please try again or choose Cash on delivery.'));
+      script.onload = () => (window.Razorpay ? resolve() : reject(new Error('Online payment could not be loaded. Please try again.')));
+      script.onerror = () => reject(new Error('Online payment could not be loaded. Please try again.'));
       document.head.append(script);
     }).catch((ex) => { razorpayScriptPromise = null; throw ex; });
   }
@@ -915,7 +913,8 @@ async function checkout(e) {
   if (!String(f.get('city') || '').trim()) return fail('Enter your city.');
   if (!/^[1-9]\d{5}$/.test(pincode)) return fail('Enter a valid 6-digit PIN code.');
   // Pay Online is honoured only when the server says it is configured.
-  const method = razorpayEnabled() && f.get('payment_method') === 'razorpay' ? 'razorpay' : 'cod';
+  if (!razorpayEnabled()) return fail('Online payment is temporarily unavailable. Please try again later.');
+  const method = 'razorpay';
   const buyer = {
     name: String(f.get('name')).trim(), phone,
     email: String(f.get('email') || '').trim(),
@@ -936,12 +935,12 @@ async function checkout(e) {
   const resetButton = () => { placingOrder = false; btn.disabled = false; btn.textContent = orderButtonLabel(method); };
   placingOrder = true;
   btn.disabled = true;
-  btn.textContent = method === 'razorpay' ? 'Starting payment…' : 'Placing order…';
+  btn.textContent = 'Starting payment…';
   err.classList.add('hidden');
   try {
     // Load the payment script before creating the order, so a script
     // failure never reserves stock or leaves a pending order behind.
-    if (method === 'razorpay') await loadRazorpayCheckout();
+    await loadRazorpayCheckout();
     if (customer) await refreshCustomer();
     const r = await fetch('/api/orders', {
       method: 'POST',
@@ -951,7 +950,7 @@ async function checkout(e) {
         ...(customer ? { Authorization: 'Bearer ' + customer.access_token } : {}),
       },
       body: JSON.stringify({
-        payment_method: method === 'razorpay' ? 'razorpay' : 'cod',
+        payment_method: 'razorpay',
         promo_code: String(f.get('promo') || '').trim(),
         customer: buyer,
         items: bag.map((i) => ({ variant_id: i.variantId, quantity: i.quantity })),
@@ -959,16 +958,8 @@ async function checkout(e) {
     });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(data.error || 'Could not place your order. Please try again.');
-    if (method === 'cod') {
-      lastOrder = { ...data, items: orderedItems,
-        promoNotApplied: !!enteredPromo && enteredPromo !== 'FREEDEL' && !(data.discount_paise > 0) };
-      placingOrder = false;
-      finishOrder();
-      renderBag(); window.scrollTo(0, 0);
-      return;
-    }
     if (!data.razorpay_key_id || !data.razorpay_order_id || !data.total_paise) {
-      throw new Error('Could not start online payment. Please try again or choose Cash on delivery.');
+      throw new Error('Could not start online payment. Please try again.');
     }
     let settled = false;
     const rzp = new window.Razorpay({
@@ -981,7 +972,8 @@ async function checkout(e) {
         ondismiss: () => {
           if (settled) return;
           settled = true;
-          fail('Payment was cancelled. Your bag is unchanged — try again or choose Cash on delivery.');
+          fetch('/api/razorpay/cancel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ razorpay_order_id: data.razorpay_order_id }) }).catch(() => {});
+          fail('Payment was cancelled. Your bag is unchanged — please try again.');
           resetButton();
         },
       },
@@ -1018,8 +1010,9 @@ async function checkout(e) {
     rzp.on('payment.failed', (response) => {
       if (settled) return;
       settled = true;
+      fetch('/api/razorpay/cancel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ razorpay_order_id: data.razorpay_order_id }) }).catch(() => {});
       const description = response && response.error && response.error.description;
-      fail('Payment failed' + (description ? ': ' + description : '') + '. Your bag is unchanged — try again or choose Cash on delivery.');
+      fail('Payment failed' + (description ? ': ' + description : '') + '. Your bag is unchanged — please try again.');
       resetButton();
     });
     rzp.open();

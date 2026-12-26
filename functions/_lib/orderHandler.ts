@@ -73,8 +73,11 @@ export async function handleCreateOrder(
   }
 
   const method = forceMethod ?? payload.payment_method;
-  if (method !== 'cod' && method !== 'razorpay') {
-    return fail('payment_method must be "cod" or "razorpay"');
+  if (method === 'cod') {
+    return fail('Cash on delivery is not available. Please pay online (UPI / cards).', 400);
+  }
+  if (method !== 'razorpay') {
+    return fail('payment_method must be "razorpay"');
   }
   if (method === 'razorpay') {
     const missingRzp = requireEnv(env, ['RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET']);
@@ -183,21 +186,6 @@ export async function handleCreateOrder(
     } catch {
       /* migration not run yet — order still placed, just unlinked */
     }
-  }
-
-  if (method === 'cod') {
-    return json({
-      order_id: order.id,
-      order_number: order.order_number,
-      total_paise: order.total_paise,
-      subtotal_paise: order.subtotal_paise,
-      discount_paise: order.discount_paise,
-      shipping_paise: order.shipping_paise,
-      promo_applied: order.promo_applied === true,
-      payment_method: 'cod',
-      payment_status: order.payment_status,
-      status: order.status,
-    });
   }
 
   try {
