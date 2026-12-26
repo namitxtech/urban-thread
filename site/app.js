@@ -199,20 +199,17 @@ function normalize(p, i) {
     .map((v) => ({ id: v.id, size: v.size, stock: v.stock }))
     .sort((a, b) => 'XS S M L XL XXL'.split(' ').indexOf(a.size) - 'XS S M L XL XXL'.split(' ').indexOf(b.size));
   const gallery = [...new Set([p.image_url, ...(p.images || [])].filter(Boolean))];
-  /* Card flip/rotate: model front <-> model back, picked by filename so
-     gallery order (flat front, flat back, model front, model back) cannot
-     break it. Back-print products lead with the back slide, so their card
-     starts on model-back and flips to model-front. */
-  const modelFront = gallery.find((u) => /model-front/.test(u));
-  const modelBack = gallery.find((u) => /model-back/.test(u));
-  const backFirst = /(-back|highlight-back)[^/]*$/.test(gallery[0] || '');
+  /* Card flip/rotate: card shows the first gallery slide (flat print side —
+     back for back-print products, front otherwise) and hover/press flips
+     to the second slide (flat other side). Gallery order is flat print
+     side, flat other side, model front/back, highlights. */
   return {
     id: p.id, slug: p.slug, name: p.name, category: p.category || 'Collection',
     description: p.description || '', pricePaise: p.price_paise,
     compareAtPaise: p.compare_at_paise, badge: p.badge || '',
     images: gallery,
-    cardFront: (backFirst ? modelBack : modelFront) || (p.images && p.images[0]) || p.image_url,
-    cardBack: (backFirst ? modelFront : modelBack) || (p.images && p.images[1]) || null,
+    cardFront: gallery[0] || p.image_url,
+    cardBack: gallery[1] || null,
     image: p.image_url || (p.images && p.images[0]) || ('https://fgfhkeczgkvwykiolors.supabase.co/storage/v1/object/public/product-images/look-' + (((p.sort_order || i + 1) - 1) % 8 + 1) + '.webp'),
     isActive: p.is_active, sortOrder: p.sort_order || 0, variants,
   };
