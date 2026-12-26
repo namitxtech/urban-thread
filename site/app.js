@@ -2,10 +2,8 @@
 /* Urban Threads storefront.
    Live data comes from Supabase REST using the browser-safe anon key served
    by GET /api/config. Orders go through POST /api/orders (server re-prices
-   and decrements stock). While live data loads we show skeleton cards (or
-   the last live catalogue from localStorage on repeat visits) — never the
-   bundled sample catalogue, which is only a last-resort preview fallback
-   with ordering disabled when live data is unavailable and no cache exists. */
+   and decrements stock). If live data is unavailable we show the bundled
+   sample catalogue for preview only and disable ordering. */
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const money = (paise) => '₹' + (Number(paise || 0) / 100).toLocaleString('en-IN', { maximumFractionDigits: Number(paise) % 100 ? 2 : 0 });
@@ -47,10 +45,9 @@ const SAMPLE = [
 }));
 
 let config = null;          // { supabaseUrl, supabaseAnonKey, razorpayEnabled }
-let products = [];
+let products = SAMPLE;
 let settings = null;
-let live = false; // true only once FRESH live data has loaded this visit
-let catalogueFromCache = false;
+let live = false;
 let page = 'shop';
 let bag = load('ut-bag', []); // [{variantId, productId, size, quantity}]
 if (!Array.isArray(bag)) bag = [];
@@ -99,85 +96,7 @@ function renderAccountNav() {
 }
 function saveBag() { localStorage.setItem('ut-bag', JSON.stringify(bag)); $('count').textContent = bag.reduce((s, i) => s + i.quantity, 0); }
 
-/* Network guard: a slow/hung request must never leave the shop stuck on
-   "Loading the catalogue…". Reads time out in 8s, writes get 20s, and the
-   order POST (direct fetch in checkout) is deliberately left untimed. */
-let catalogueLoading = true;
-let initInFlight = false;
-async function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
-  if (typeof AbortController === 'undefined') return fetch(url, options);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, { ...options, signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
-  }
-}
-function retryInit() {
-  if (initInFlight) return;
-  init();
-}
-
-/* Last-live-catalogue cache: repeat visits paint real products instantly
-   while fresh data loads in the background. Versioned key, size-guarded,
-   shape-validated; anything malformed is ignored (skeleton shows instead).
-   Only render fields are stored — no promo code. Bag sanitisation below
-   still runs only against fresh live data, never against this cache. */
-const CATALOGUE_CACHE_KEY = 'ut-catalogue-cache-v2'; // v2: sweatpants waist sizes
-function readCatalogueCache() {
-  try {
-    const raw = localStorage.getItem(CATALOGUE_CACHE_KEY);
-    if (!raw || raw.length > 500000) return null;
-    const data = JSON.parse(raw);
-    if (!data || data.v !== 1 || !Array.isArray(data.products)) return null;
-    if (!data.products.length || data.products.length > 200) return null;
-    const ok = data.products.every((x) => x && typeof x.id === 'string' && typeof x.name === 'string'
-      && Number.isFinite(Number(x.pricePaise)) && Array.isArray(x.variants)
-      && x.variants.every((v) => v && typeof v.id === 'string' && typeof v.size === 'string'));
-    if (!ok) return null;
-    return {
-      products: data.products,
-      settings: data.settings && typeof data.settings === 'object' ? data.settings : null,
-    };
-  } catch { return null; }
-}
-function saveCatalogueCache() {
-  try {
-    const payload = JSON.stringify({
-      v: 1,
-      savedAt: Date.now(),
-      products: products.map((x) => ({
-        id: x.id, slug: x.slug, name: x.name, category: x.category,
-        description: x.description, pricePaise: x.pricePaise,
-        compareAtPaise: x.compareAtPaise, badge: x.badge, images: x.images,
-        cardFront: x.cardFront, cardBack: x.cardBack, image: x.image,
-        isActive: x.isActive, sortOrder: x.sortOrder,
-        variants: x.variants.map((v) => ({ id: v.id, size: v.size, stock: v.stock })),
-      })),
-      settings: settings ? {
-        ticker_text: settings.ticker_text || null,
-        free_shipping_threshold_paise: settings.free_shipping_threshold_paise ?? null,
-        shipping_fee_paise: settings.shipping_fee_paise ?? null,
-      } : null,
-    });
-    if (payload.length <= 500000) localStorage.setItem(CATALOGUE_CACHE_KEY, payload);
-  } catch { /* storage full/blocked: cache is best-effort only */ }
-}
-
 async function init() {
-  if (initInFlight) return;
-  initInFlight = true;
-  window.__utBooted = true;
-  try {
-    await initInner();
-  } finally {
-    initInFlight = false;
-    catalogueLoading = false;
-  }
-}
-
-async function initInner() {
   if (location.hash === '#admin') page = 'admin';
   else if (location.hash === '#cart') page = 'cart';
   else if (location.hash === '#account') page = 'account';
@@ -204,51 +123,24 @@ async function initInner() {
     page = 'account';
     history.replaceState({ page }, '', location.pathname + '#account');
   }
-  // Paint the shop shell straight away so a slow network never leaves a
-  // dead "Loading…" screen: cached real products on repeat visits, grey
-  // skeleton cards on first visit. Sample products are NEVER shown while
-  // loading; the fresh catalogue re-renders in place when it arrives.
-  if (!live) {
-    const cached = readCatalogueCache();
-    if (cached) {
-      products = cached.products;
-      if (cached.settings) settings = cached.settings;
-      catalogueFromCache = true;
-    }
-  }
-  catalogueLoading = true;
-  renderAccountNav();
-  render();
   try {
-    const r = await fetchWithTimeout('/api/config', {}, 8000);
+    const r = await fetch('/api/config');
     if (r.ok) config = await r.json();
   } catch { /* preview / static hosting without the worker */ }
   if (config && config.supabaseUrl && config.supabaseAnonKey) {
-    const [prodsRes, setsRes] = await Promise.allSettled([
-      sbGet('/rest/v1/products?select=*,product_variants(*)&is_active=eq.true&order=sort_order.asc'),
-      sbGet('/rest/v1/store_settings?select=*&id=eq.1'),
-    ]);
-    if (setsRes.status === 'fulfilled') {
-      settings = Array.isArray(setsRes.value) ? setsRes.value[0] : null;
-    }
-    if (prodsRes.status === 'fulfilled' && Array.isArray(prodsRes.value) && prodsRes.value.length) {
-      products = prodsRes.value.map(normalize);
-      live = true;
-      catalogueFromCache = false;
-      saveCatalogueCache();
-    }
-    // On failure/timeout: keep the cached catalogue if we have one,
-    // otherwise fall through to the sample catalogue + Retry below.
+    try {
+      const prods = await sbGet('/rest/v1/products?select=*,product_variants(*)&is_active=eq.true&order=sort_order.asc');
+      try {
+        const sets = await sbGet('/rest/v1/store_settings?select=*&id=eq.1');
+        settings = Array.isArray(sets) ? sets[0] : null;
+      } catch { settings = null; }
+      if (Array.isArray(prods) && prods.length) {
+        products = prods.map(normalize);
+        live = true;
+      }
+    } catch { /* fall through to sample catalogue */ }
   }
-  if (!live && !catalogueFromCache) products = SAMPLE;
-  catalogueLoading = false;
-  // Session refresh must not block the catalogue: run it in the background
-  // (its own requests are timed) and refresh the nav/account when done.
-  if (customer && config) {
-    refreshCustomer()
-      .then(() => { renderAccountNav(); if (page === 'account') render(); })
-      .catch(() => { /* refreshCustomer already handles its own errors */ });
-  }
+  if (customer && config) await refreshCustomer();
   renderAccountNav();
   // Drop bag lines that no longer exist, and sanitise quantities
   // (localStorage could hold stale, duplicate or non-numeric values).
@@ -285,16 +177,16 @@ function sbHeaders(jwt) {
   };
 }
 async function sbGet(path, jwt) {
-  const r = await fetchWithTimeout(config.supabaseUrl + path, { headers: sbHeaders(jwt) }, 8000);
+  const r = await fetch(config.supabaseUrl + path, { headers: sbHeaders(jwt) });
   if (!r.ok) throw new Error('Supabase request failed (' + r.status + ')');
   return r.json();
 }
 async function sbSend(method, path, body, jwt, extraHeaders) {
-  const r = await fetchWithTimeout(config.supabaseUrl + path, {
+  const r = await fetch(config.supabaseUrl + path, {
     method,
     headers: { ...sbHeaders(jwt), Prefer: 'return=representation', ...(extraHeaders || {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
-  }, 20000);
+  });
   const text = await r.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { /* keep null */ }
@@ -302,26 +194,25 @@ async function sbSend(method, path, body, jwt, extraHeaders) {
   return data;
 }
 
-function sizeRank(size) {
-  const order = ['XS', 'S', 'M', 'L', 'XL', 'XXL', 'XXXL'];
-  const i = order.indexOf(size);
-  if (i !== -1) return i;
-  const n = Number(size); // waist sizes for lowers: 26, 28, 30…
-  return Number.isFinite(n) ? 100 + n : 999;
-}
 function normalize(p, i) {
   const variants = (p.product_variants || [])
     .map((v) => ({ id: v.id, size: v.size, stock: v.stock }))
-    .sort((a, b) => sizeRank(a.size) - sizeRank(b.size));
+    .sort((a, b) => 'XS S M L XL XXL'.split(' ').indexOf(a.size) - 'XS S M L XL XXL'.split(' ').indexOf(b.size));
+  const gallery = [...new Set([p.image_url, ...(p.images || [])].filter(Boolean))];
+  /* Card flip/rotate: model front <-> model back, picked by filename so
+     gallery order (flat front, flat back, model front, model back) cannot
+     break it. Back-print products lead with the back slide, so their card
+     starts on model-back and flips to model-front. */
+  const modelFront = gallery.find((u) => /model-front/.test(u));
+  const modelBack = gallery.find((u) => /model-back/.test(u));
+  const backFirst = /(-back|highlight-back)[^/]*$/.test(gallery[0] || '');
   return {
     id: p.id, slug: p.slug, name: p.name, category: p.category || 'Collection',
     description: p.description || '', pricePaise: p.price_paise,
     compareAtPaise: p.compare_at_paise, badge: p.badge || '',
-    images: [...new Set([p.image_url, ...(p.images || [])].filter(Boolean))],
-    // Gallery order: flat mockup, model front, model back, rotation, highlights.
-    // image_url = slide 1, images[] = slides 2+, so cards flip model front -> back.
-    cardFront: (p.images && p.images[0]) || p.image_url,
-    cardBack: (p.images && p.images[1]) || null,
+    images: gallery,
+    cardFront: (backFirst ? modelBack : modelFront) || (p.images && p.images[0]) || p.image_url,
+    cardBack: (backFirst ? modelFront : modelBack) || (p.images && p.images[1]) || null,
     image: p.image_url || (p.images && p.images[0]) || ('https://fgfhkeczgkvwykiolors.supabase.co/storage/v1/object/public/product-images/look-' + (((p.sort_order || i + 1) - 1) % 8 + 1) + '.webp'),
     isActive: p.is_active, sortOrder: p.sort_order || 0, variants,
   };
@@ -335,7 +226,6 @@ function findVariant(variantId) {
 }
 
 function show(p) {
-  closeMenu();
   closeCartDrawer();
   if (p !== 'cart') lastOrder = null;
   if (p !== page) history.pushState({ page: p }, '', p === 'admin' ? '#admin' : '#' + p);
@@ -343,7 +233,6 @@ function show(p) {
   if (p === 'shop') maybeShowSignupPopup();
 }
 function showProduct(productId) {
-  closeMenu();
   closeCartDrawer();
   const prevProductId = currentProductId;
   currentProductId = productId;
@@ -389,126 +278,7 @@ function toast(msg) {
 }
 
 /* ── Shop ─────────────────────────────────────────────────────────────── */
-
-/* Shop sort/filter state — survives re-renders, shared by toolbar + side menu */
-const shopState = { q: '', category: '', sort: 'featured', price: '', size: '' };
-const PRICE_RANGES = [
-  ['', 'All prices'],
-  ['under-1200', 'Under \u20B91,200'],
-  ['1200-1500', '\u20B91,200 \u2013 \u20B91,500'],
-  ['1500-2000', '\u20B91,500 \u2013 \u20B92,000'],
-  ['above-2000', 'Above \u20B92,000'],
-];
-function priceInRange(paise, range) {
-  if (!range) return true;
-  if (range === 'under-1200') return paise < 120000;
-  if (range === '1200-1500') return paise >= 120000 && paise <= 150000;
-  if (range === '1500-2000') return paise > 150000 && paise <= 200000;
-  if (range === 'above-2000') return paise > 200000;
-  return true;
-}
-const SIZE_ORDER = ['XS', 'S', 'M', 'L', 'XL', 'XXL', 'XXXL'];
-function availableSizes() {
-  const have = new Set();
-  for (const p of products) for (const v of p.variants) if (v.stock > 0) have.add(v.size);
-  return [...have].sort((a, b) => sizeRank(a) - sizeRank(b) || a.localeCompare(b));
-}
-function shopCategories() {
-  const counts = new Map();
-  for (const p of products) if (p.category) counts.set(p.category, (counts.get(p.category) || 0) + 1);
-  return [...counts.entries()];
-}
-function visibleProducts() {
-  const q = shopState.q.trim().toLowerCase();
-  const list = products.filter((p) =>
-    (!q || (p.name + ' ' + p.category + ' ' + p.badge + ' ' + p.description).toLowerCase().includes(q))
-    && (!shopState.category || p.category === shopState.category)
-    && priceInRange(p.pricePaise, shopState.price)
-    && (!shopState.size || p.variants.some((v) => v.size === shopState.size && v.stock > 0)));
-  if (shopState.sort === 'price-low') list.sort((a, b) => a.pricePaise - b.pricePaise);
-  else if (shopState.sort === 'price-high') list.sort((a, b) => b.pricePaise - a.pricePaise);
-  else if (shopState.sort === 'name') list.sort((a, b) => a.name.localeCompare(b.name));
-  return list;
-}
-function filtersActive() {
-  return !!(shopState.q || shopState.category || shopState.price || shopState.size || shopState.sort !== 'featured');
-}
-function setShopSearch(v) { shopState.q = v; catalog(); }
-function setShopCategory(v) { shopState.category = v; catalog(); }
-function setShopSort(v) { shopState.sort = v; catalog(); }
-function setShopPrice(v) { shopState.price = v; catalog(); }
-function setShopSize(v) { shopState.size = v; catalog(); }
-function clearShopFilters() {
-  shopState.q = ''; shopState.category = ''; shopState.sort = 'featured';
-  shopState.price = ''; shopState.size = '';
-  if (page === 'shop') renderShop();
-}
-
-/* ── Side menu (hamburger drawer) ─────────────────────────────────────── */
-function openMenu() {
-  closeCartDrawer();
-  let wrap = $('menu-drawer-wrap');
-  if (!wrap) {
-    wrap = document.createElement('div');
-    wrap.id = 'menu-drawer-wrap';
-    document.body.append(wrap);
-  }
-  const bagCount = bag.reduce((s, i) => s + i.quantity, 0);
-  const cats = shopCategories();
-  wrap.innerHTML = `<div class="drawer-backdrop" onclick="closeMenu()"></div>
-  <aside class="menu-drawer" role="dialog" aria-modal="true" aria-label="Menu">
-    <div class="drawer-head"><strong>URBAN<span class="menu-star">\u2733</span>THREADS</strong>
-      <button class="secondary" aria-label="Close menu" onclick="closeMenu()">\u2715</button></div>
-    <nav class="menu-nav" aria-label="Menu">
-      <button type="button" class="menu-link ${!shopState.category ? 'active' : ''}" onclick="menuGoCategory('')">Shop All <span>${products.length}</span></button>
-      <p class="menu-heading">Collections</p>
-      ${cats.map(([c, n]) => `<button type="button" class="menu-link ${shopState.category === c ? 'active' : ''}" onclick="menuGoCategory('${esc(c)}')">${esc(c)} <span>${n}</span></button>`).join('')}
-      <p class="menu-heading">More</p>
-      <button type="button" class="menu-link" onclick="menuGoOffers()">Offers</button>
-      <button type="button" class="menu-link" onclick="menuGoSearch()">Search</button>
-      <button type="button" class="menu-link" onclick="closeMenu();openCartDrawer()">Bag <span>${bagCount}</span></button>
-      <button type="button" class="menu-link" onclick="closeMenu();show('account')">${customer ? 'Account' : 'Login'}</button>
-    </nav>
-    <p class="menu-foot">Cash on Delivery available</p>
-  </aside>`;
-  document.body.classList.add('drawer-open');
-  const closeBtn = wrap.querySelector('.drawer-head button');
-  if (closeBtn) closeBtn.focus();
-}
-function closeMenu() {
-  const wrap = $('menu-drawer-wrap');
-  if (wrap) wrap.remove();
-  if (!$('cart-drawer-wrap')) document.body.classList.remove('drawer-open');
-}
-function menuGoCategory(c) {
-  shopState.category = c;
-  closeMenu();
-  if (page !== 'shop') show('shop');
-  else renderShop();
-  const drop = $('drop');
-  if (drop) drop.scrollIntoView({ behavior: 'smooth' });
-}
-function menuGoOffers() {
-  closeMenu();
-  if (page !== 'shop') show('shop');
-  const el = $('offers');
-  if (el) el.scrollIntoView({ behavior: 'smooth' });
-}
-function menuGoSearch() {
-  closeMenu();
-  if (page !== 'shop') show('shop');
-  const input = $('search');
-  if (input) { input.scrollIntoView({ behavior: 'smooth', block: 'center' }); input.focus({ preventScroll: true }); }
-}
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') { closeMenu(); closeCartDrawer(); }
-});
-
 function renderShop() {
-  const noticeHtml = live || catalogueLoading ? ''
-    : catalogueFromCache
-      ? '<div class="notice">Showing the saved catalogue — live products could not be refreshed right now, so ordering is paused. <button type="button" class="secondary" onclick="retryInit()">Retry</button></div>'
-      : '<div class="notice">Preview catalogue — live products could not be loaded right now, so ordering is paused. <button type="button" class="secondary" onclick="retryInit()">Retry</button></div>';
   const looks = [1, 2, 3, 4, 5, 6, 7, 8];
   const ticker = settings && settings.ticker_text && !/VOID/i.test(settings.ticker_text)
     ? settings.ticker_text
@@ -522,36 +292,11 @@ function renderShop() {
   </div>
   <div class="ticker"><span>${esc(ticker)} ${esc(ticker)}</span></div>
   <div class="motion-strip" aria-hidden="true"><div class="motion-track">${[...looks, ...looks].map((n) => `<img draggable="false" loading="lazy" src="https://fgfhkeczgkvwykiolors.supabase.co/storage/v1/object/public/product-images/look-${n}.webp" alt="">`).join('')}</div></div>
-  ${noticeHtml}
+  ${live ? '' : '<div class="notice">Preview catalogue — live products could not be loaded right now, so ordering is paused. Please check back shortly.</div>'}
   <div class="section-head" id="drop"><h2>Shop all</h2><small>EXPLORE THE COLLECTION</small></div>
-  <div class="toolbar">
-    <input id="search" type="search" aria-label="Search products" placeholder="Search the catalogue" value="${esc(shopState.q)}" oninput="setShopSearch(this.value)">
-    <label class="toolbar-field"><span>Collection</span>
-      <select id="filter" aria-label="Filter by collection" onchange="setShopCategory(this.value)">
-        <option value="" ${!shopState.category ? 'selected' : ''}>All collections</option>
-        ${shopCategories().map(([c]) => `<option value="${esc(c)}" ${shopState.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
-      </select></label>
-    <label class="toolbar-field"><span>Sort by</span>
-      <select id="sort" aria-label="Sort products" onchange="setShopSort(this.value)">
-        <option value="featured" ${shopState.sort === 'featured' ? 'selected' : ''}>Featured</option>
-        <option value="price-low" ${shopState.sort === 'price-low' ? 'selected' : ''}>Price: Low to High</option>
-        <option value="price-high" ${shopState.sort === 'price-high' ? 'selected' : ''}>Price: High to Low</option>
-        <option value="name" ${shopState.sort === 'name' ? 'selected' : ''}>Name A\u2013Z</option>
-      </select></label>
-    <label class="toolbar-field"><span>Price</span>
-      <select id="price-filter" aria-label="Filter by price" onchange="setShopPrice(this.value)">
-        ${PRICE_RANGES.map(([v, label]) => `<option value="${v}" ${shopState.price === v ? 'selected' : ''}>${label}</option>`).join('')}
-      </select></label>
-    <label class="toolbar-field"><span>Size</span>
-      <select id="size-filter" aria-label="Filter by size available" onchange="setShopSize(this.value)">
-        <option value="" ${!shopState.size ? 'selected' : ''}>All sizes</option>
-        ${availableSizes().map((s) => `<option value="${esc(s)}" ${shopState.size === s ? 'selected' : ''}>${/^\d+$/.test(s) ? 'Waist ' + esc(s) : esc(s)}</option>`).join('')}
-      </select></label>
-  </div>
-  <div class="filter-meta"><span id="result-count" role="status"></span>
-    <button type="button" class="secondary clear-filters ${filtersActive() ? '' : 'hidden'}" id="clear-filters" onclick="clearShopFilters()">Clear all filters</button></div>
-  <div class="grid" id="catalog"${catalogueLoading && !products.length ? ' aria-busy="true" aria-label="Loading products"' : ''}></div>
-  <div id="offers">${offersCardsHtml()}</div>`;
+  <div class="toolbar"><input id="search" type="search" aria-label="Search products" placeholder="Search the catalogue" oninput="catalog()">
+  <select id="filter" aria-label="Filter by collection" onchange="catalog()"><option value="">All collections</option>${[...new Set(products.map((p) => p.category))].map((c) => `<option>${esc(c)}</option>`).join('')}</select></div>
+  <div class="grid" id="catalog"></div>`;
   catalog();
 }
 
@@ -566,7 +311,7 @@ function compareAtDisplay(prod) {
 const money2 = (paise) => '₹ ' + (Number(paise || 0) / 100).toLocaleString('en-IN', { minimumFractionDigits: Number(paise) % 100 ? 2 : 0, maximumFractionDigits: 2 });
 let cardSize = {}; // productId -> selected variantId on shop grid
 function defaultVariant(prod) {
-  return prod.variants.find((v) => (v.size === 'M' || v.size === '30') && v.stock > 0)
+  return prod.variants.find((v) => v.size === 'M' && v.stock > 0)
     || prod.variants.find((v) => v.stock > 0) || prod.variants[0];
 }
 function selectCardSize(productId, variantId, el) {
@@ -575,6 +320,25 @@ function selectCardSize(productId, variantId, el) {
   if (row) row.querySelectorAll('.size-pill').forEach((b) => b.classList.toggle('active', b.dataset.variant === variantId));
 }
 
+/* Every hover/press flips model front -> model back; leave flips back. */
+function cardHover(el) {
+  if (el.querySelector('.flip-back')) el.classList.add('is-flipped');
+  el.classList.add('tilt-mode');
+}
+function cardTilt(el, event) {
+  if (!el.classList.contains('tilt-mode')) return;
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const r = el.getBoundingClientRect();
+  const x = (event.clientX - r.left) / r.width - 0.5;
+  const y = (event.clientY - r.top) / r.height - 0.5;
+  el.style.setProperty('--tilt-y', (x * 16).toFixed(2) + 'deg');
+  el.style.setProperty('--tilt-x', (-y * 12).toFixed(2) + 'deg');
+}
+function cardLeave(el) {
+  el.classList.remove('is-flipped', 'tilt-mode');
+  el.style.removeProperty('--tilt-x');
+  el.style.removeProperty('--tilt-y');
+}
 function productCardHtml(p) {
   const anyStock = p.variants.some((v) => v.stock > 0);
   const compare = compareAtDisplay(p);
@@ -582,7 +346,8 @@ function productCardHtml(p) {
   const sel = p.variants.find((v) => v.id === cardSize[p.id] && v.stock > 0) || defaultVariant(p);
   if (sel) cardSize[p.id] = sel.id;
   return `<article class="product">
-  <div class="flip-wrap" onclick="showProduct('${esc(p.id)}')" title="View ${esc(p.name)}">
+  <div class="flip-wrap" onclick="showProduct('${esc(p.id)}')" title="View ${esc(p.name)}"
+    onmouseenter="cardHover(this)" onmousemove="cardTilt(this,event)" onmouseleave="cardLeave(this)">
     <img draggable="false" class="flip-front" src="${esc(p.cardFront || p.image)}" alt="${esc(p.name)}" loading="lazy">
     ${p.cardBack ? `<img draggable="false" class="flip-back" src="${esc(p.cardBack)}" alt="${esc(p.name)} — back view" loading="lazy">` : ''}
     ${p.badge ? `<span class="card-badge">${esc(p.badge)}</span>` : ''}
@@ -599,32 +364,12 @@ function productCardHtml(p) {
       aria-label="Add ${esc(p.name)} to bag" onclick="addToBag('${esc(p.id)}')">+</button>
   </div></article>`;
 }
-function skeletonCardsHtml() {
-  return Array.from({ length: 8 }, () => `<article class="product skeleton-card" aria-hidden="true">
-    <div class="skeleton-block skeleton-img"></div>
-    <div class="skeleton-block skeleton-line"></div>
-    <div class="skeleton-block skeleton-line short"></div>
-  </article>`).join('');
-}
 function catalog() {
-  const grid = $('catalog');
-  if (!grid) return;
-  if (catalogueLoading && !products.length) {
-    const countEl = $('result-count');
-    if (countEl) countEl.textContent = 'Loading products…';
-    grid.innerHTML = skeletonCardsHtml();
-    return;
-  }
-  const list = visibleProducts();
-  const count = $('result-count');
-  if (count) count.textContent = list.length === products.length
-    ? products.length + ' products'
-    : 'Showing ' + list.length + ' of ' + products.length + ' products';
-  const clear = $('clear-filters');
-  if (clear) clear.classList.toggle('hidden', !filtersActive());
-  grid.innerHTML = list.map(productCardHtml).join('')
-    || `<div class="empty-state"><p>No products match your filters.</p>
-        <button type="button" onclick="clearShopFilters()">Clear all filters</button></div>`;
+  const q = $('search').value.trim().toLowerCase(), f = $('filter').value;
+  $('catalog').innerHTML = products
+    .filter((p) => (p.name + ' ' + p.category + ' ' + p.badge + ' ' + p.description).toLowerCase().includes(q) && (!f || p.category === f))
+    .map(productCardHtml).join('')
+    || '<p class="muted">No products found. Try a different search or collection.</p>';
 }
 function addToBag(productId) {
   lastOrder = null;
@@ -730,52 +475,28 @@ function gallerySwipe(endX){
   galleryTouchX = null;
   if (Math.abs(dx) > 40) galleryMove(dx < 0 ? 1 : -1);
 }
-/* Supplier (Unitee) garment measurements in inches, per article type.
-   Cross-checked 2026-12-22 against two resellers of the same articles
-   publishing identical charts (zipper hoodie incl. "XS in Black only",
-   distressed hoodie, raglan waffle); sweatpants waist chart from the
-   same-article listing. Rows are filtered to the product's actual sizes. */
-const SIZE_CHARTS = {
-  zipHoodie: { cols: ['Size', 'Chest', 'Length', 'Shoulder'], rows: [
-    ['XS', 50, 24.5, 23], ['S', 52, 25.5, 24], ['M', 54, 26.5, 25],
-    ['L', 56, 27.5, 26], ['XL', 58, 28, 27]] },
-  distressedHoodie: { cols: ['Size', 'Chest', 'Length', 'Shoulder'], rows: [
-    ['S', 45, 24, 23], ['M', 47, 25, 24], ['L', 49, 26, 25], ['XL', 51, 27, 26]] },
-  waffle: { cols: ['Size', 'Chest', 'Length', 'Shoulder'], rows: [
-    ['S', 44, 23.5, 23], ['M', 46, 24.5, 24], ['L', 48, 25.5, 25], ['XL', 50, 26.5, 26]] },
-  raglanTee: { cols: ['Size', 'Chest', 'Length'], rows: [
-    ['S', 44, 23.5], ['M', 46, 24.5], ['L', 48, 25.5], ['XL', 50, 26.5]] },
-  sweatpants: { cols: ['Waist', 'Length', 'Bottom', 'Thigh'], rows: [
-    ['26', 40, 11, 26], ['28', 40.5, 11.5, 27], ['30', 41, 12, 28],
-    ['32', 41.5, 12.5, 29], ['34', 42, 13, 30], ['36', 42.5, 13.5, 31]] },
-};
-function sizeChartFor(prod) {
-  const cat = ((prod && prod.category) || '').toLowerCase();
-  const name = ((prod && prod.name) || '').toLowerCase();
-  if (cat.includes('bottom') || cat.includes('pant') || cat.includes('jogger') || cat.includes('sweatpant')) return SIZE_CHARTS.sweatpants;
-  if (cat.includes('hood')) return name.includes('distressed') ? SIZE_CHARTS.distressedHoodie : SIZE_CHARTS.zipHoodie;
-  if (cat.includes('waffle')) return SIZE_CHARTS.waffle;
-  if (cat.includes('raglan')) return SIZE_CHARTS.raglanTee;
-  return null; // e.g. baby tees: no verified chart, guidance only
-}
+const SIZE_CHART = [['XS',36,25,23],['S',38,26,24],['M',40,27,24.5],['L',42,28,25],['XL',44,29,25.5],['XXL',46,30,26]];
 function sizingModalHtml(prod) {
   const have = new Set(((prod && prod.variants) || []).map((v) => v.size));
-  const chart = sizeChartFor(prod);
-  const rows = chart ? chart.rows.filter(([sz]) => have.has(sz)) : [];
-  const isBottom = chart === SIZE_CHARTS.sweatpants;
-  const guidance = !rows.length
+  const rows = SIZE_CHART.filter(([sz]) => have.has(sz));
+  const shown = rows.length ? rows : SIZE_CHART;
+  const cat = ((prod && prod.category) || '').toLowerCase();
+  // The chest/length/sleeve table is wrong for baby tees and bottoms and we
+  // have no verified measurements for them — give fit guidance instead of
+  // misleading numbers.
+  const guidance = cat.includes('baby')
     ? 'Fitted, cropped fit. Pick your usual size, or size up for a less fitted look.'
-    : '';
+    : (cat.includes('bottom') || cat.includes('pant') || cat.includes('jogger') || cat.includes('sweatpant'))
+      ? 'Baggy fit with an elastic waistband and drawstring. Pick your usual size; between sizes, size up for a more relaxed fit.'
+      : '';
   return `<div id="sizing-modal" class="modal-backdrop hidden" onclick="if(event.target===this)closeSizingChart()">
     <div class="modal-card sizing-card" role="dialog" aria-modal="true" aria-label="Sizing chart">
       <button type="button" class="modal-close secondary" aria-label="Close sizing chart" onclick="closeSizingChart()">✕</button>
       <h2>Sizing chart</h2>
-      ${guidance ? `<p>${guidance}</p><p class="muted">Sizes available: ${[...have].sort((a, b) => sizeRank(a) - sizeRank(b)).join(', ')}.</p>`
-        : `<p class="muted">${isBottom
-            ? 'Waist sizes in inches. Elastic waistband with drawstring — pick your usual waist size; between sizes, size up for a more relaxed fit.'
-            : 'Garment measurements in inches. Boxy fit — between sizes? Size up for a relaxed fit.'} Size may vary by ±1 inch.</p>
-      <table class="size-table"><tr>${chart.cols.map((c) => `<th>${c}</th>`).join('')}</tr>
-      ${rows.map((r) => `<tr>${r.map((cell) => `<td>${cell}</td>`).join('')}</tr>`).join('')}
+      ${guidance ? `<p>${guidance}</p><p class="muted">Sizes available: ${shown.map(([sz]) => sz).join(', ')}.</p>`
+        : `<p class="muted">Measurements in inches. Between sizes? Size up for a relaxed fit.</p>
+      <table class="size-table"><tr><th>Size</th><th>Chest</th><th>Length</th><th>Sleeve</th></tr>
+      ${shown.map(([sz,c,l,sl]) => `<tr><td>${sz}</td><td>${c}</td><td>${l}</td><td>${sl}</td></tr>`).join('')}
       </table>`}
       </div></div>`;
 }
@@ -837,20 +558,7 @@ function watchStickyBar(){
 }
 function renderProduct() {
   const prod = products.find((x) => x.id === currentProductId);
-  if (!prod) {
-    $('app').innerHTML = catalogueLoading
-      ? `<button class="secondary" onclick="show('shop')">← Back</button>
-        <div class="pdp" aria-busy="true" aria-label="Loading product">
-          <div class="skeleton-block skeleton-pdp-img" aria-hidden="true"></div>
-          <div aria-hidden="true">
-            <div class="skeleton-block skeleton-line"></div>
-            <div class="skeleton-block skeleton-line short"></div>
-            <div class="skeleton-block skeleton-line"></div>
-          </div>
-        </div>`
-      : '<h1>Product not found</h1><button onclick="show(\'shop\')">Back to shop</button>';
-    return;
-  }
+  if (!prod) { $('app').innerHTML = '<h1>Product not found</h1><button onclick="show(\'shop\')">Back to shop</button>'; return; }
   if (!selectedVariantId || !prod.variants.some((v) => v.id === selectedVariantId)) {
     const dv = defaultVariant(prod); selectedVariantId = dv && dv.id;
   }
@@ -884,7 +592,7 @@ function renderProduct() {
         ${savePct ? `<span class="save-badge">Save ${savePct}%</span>` : ''}</p>
       <p class="muted pdp-tax">Inclusive of all taxes</p>
       ${offersCardsHtml()}
-      <div class="size-head"><h3>${selVar && /^\d+$/.test(selVar.size) ? 'Waist - ' + esc(selVar.size) + '"' : 'Size - ' + esc(selVar ? selVar.size : '')}</h3>
+      <div class="size-head"><h3>Size - ${esc(selVar ? selVar.size : '')}</h3>
         <button type="button" class="sizing-btn" onclick="openSizingChart()">📏 Sizing chart</button></div>
       ${/baby|bottom|pant|jogger|sweatpant/i.test(prod.category) ? '' : '<p class="muted">Model is 5\'8" (172 cm), 70 kg, wearing M size.</p>'}
       <div class="size-row">${prod.variants.map((v) => `
@@ -1008,26 +716,21 @@ function totals(promoCode) {
   const tier = tierOffer(subtotal);
   const tierDiscount = tier.applied ? Math.min(tier.applied.offPaise, subtotal) : 0;
   let discount = 0;
+  const spinPercents = { SPIN5: 5, SPIN10: 10, SPIN15: 15 };
   const code = promoCode ? promoCode.trim().toUpperCase() : '';
-  // Spin codes are unique single-use codes issued by the server; their
-  // value is previewed from the server validation cached in ut-promo-meta
-  // (see validatePromoCode). No usable promo code lives in this file.
-  const meta = load('ut-promo-meta', null);
-  const metaOk = !!(code && meta && meta.code === code && meta.valid);
-  const freeShipping = metaOk && meta.free_shipping === true;
-  if (metaOk && meta.percent) {
-    discount = Math.floor(subtotal * meta.percent / 100);
+  if (spinPercents[code]) {
+    discount = Math.floor(subtotal * spinPercents[code] / 100);
   } else if (settings && code && code === String(settings.promo_code || '').toUpperCase()) {
     discount = Math.floor(subtotal * (settings.promo_percent || 0) / 100);
   }
   const threshold = (settings && settings.free_shipping_threshold_paise) ?? 199900;
   const fee = (settings && settings.shipping_fee_paise) ?? 9900;
-  const shipping = subtotal === 0 || freeShipping || subtotal - discount - tierDiscount >= threshold ? 0 : fee;
+  const shipping = subtotal === 0 || code === 'FREEDEL' || subtotal - discount - tierDiscount >= threshold ? 0 : fee;
   const cappedDiscount = Math.min(discount, Math.max(0, subtotal - tierDiscount));
-  const promoApplied = cappedDiscount > 0 || freeShipping;
+  const promoApplied = cappedDiscount > 0 || code === 'FREEDEL';
   return { subtotal, discount: cappedDiscount, tierDiscount, tier, shipping,
     promoCode: code, promoApplied,
-    promoInvalid: !!code && !promoApplied && !!(meta && meta.code === code && meta.valid === false),
+    promoInvalid: !!code && !promoApplied && code.length >= 5,
     total: subtotal - cappedDiscount - tierDiscount + shipping };
 }
 
@@ -1112,34 +815,9 @@ function confirmCheckoutMobile(e) {
   renderBag();
 }
 // Re-render totals when promo changes without wiping typed form fields.
-let promoValidateTimer = null;
-function validatePromoCode(code) {
-  clearTimeout(promoValidateTimer);
-  if (!code) { localStorage.removeItem('ut-promo-meta'); return; }
-  promoValidateTimer = setTimeout(async () => {
-    try {
-      const r = await fetch('/api/promo/validate', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code }),
-      });
-      const data = await r.json().catch(() => ({}));
-      if ((localStorage.getItem('ut-promo') || '') !== code) return;
-      localStorage.setItem('ut-promo-meta', JSON.stringify({
-        code, valid: data.valid === true,
-        percent: data.percent || 0, free_shipping: data.free_shipping === true,
-      }));
-      if (page === 'cart') renderBagKeepForm();
-    } catch { /* preview only — server still decides at order time */ }
-  }, 450);
-}
 function renderBagKeepForm() {
   const promoEl = $('promo');
-  if (promoEl) {
-    const code = promoEl.value.trim().toUpperCase();
-    localStorage.setItem('ut-promo', code);
-    const meta = load('ut-promo-meta', null);
-    if (!meta || meta.code !== code) validatePromoCode(code);
-  }
+  if (promoEl) localStorage.setItem('ut-promo', promoEl.value.trim().toUpperCase());
   const form = $('checkout');
   const values = form ? Object.fromEntries(new FormData(form)) : {};
   renderBag();
@@ -1218,7 +896,6 @@ async function checkout(e) {
   const finishOrder = () => {
     bag = bag.filter((i) => !orderedVariantIds.has(i.variantId));
     localStorage.removeItem('ut-promo');
-    localStorage.removeItem('ut-promo-meta');
     customerOrders = null;
     saveBag();
   };
@@ -1250,7 +927,7 @@ async function checkout(e) {
     if (!r.ok) throw new Error(data.error || 'Could not place your order. Please try again.');
     if (method === 'cod') {
       lastOrder = { ...data, items: orderedItems,
-        promoNotApplied: !!enteredPromo && data.promo_applied !== true };
+        promoNotApplied: !!enteredPromo && enteredPromo !== 'FREEDEL' && !(data.discount_paise > 0) };
       placingOrder = false;
       finishOrder();
       renderBag(); window.scrollTo(0, 0);
@@ -1323,7 +1000,7 @@ function authHeaders(jwt) {
   return { apikey: config.supabaseAnonKey, Authorization: 'Bearer ' + (jwt || config.supabaseAnonKey), 'Content-Type': 'application/json' };
 }
 async function authPost(path, body, jwt) {
-  const r = await fetchWithTimeout(config.supabaseUrl + path, { method: 'POST', headers: authHeaders(jwt), body: JSON.stringify(body) }, 8000);
+  const r = await fetch(config.supabaseUrl + path, { method: 'POST', headers: authHeaders(jwt), body: JSON.stringify(body) });
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.error_description || data.msg || data.message || 'Something went wrong. Please try again.');
   return data;
@@ -1352,7 +1029,7 @@ async function refreshCustomer() {
       setCustomerFromAuth(data);
     }
     if (customer && !customer.user.id) {
-      const r = await fetchWithTimeout(config.supabaseUrl + '/auth/v1/user', { headers: authHeaders(customer.access_token) }, 8000);
+      const r = await fetch(config.supabaseUrl + '/auth/v1/user', { headers: authHeaders(customer.access_token) });
       if (r.status === 401 || r.status === 403) throw new Error('auth-expired');
       if (!r.ok) return; // transient failure: keep the session
       const user = await r.json();
@@ -1519,57 +1196,24 @@ async function customerLogout() {
   show('shop');
 }
 
-/* ── Spin the wheel (server-side, one spin per account) ───────────────── */
-// Segment order must match segment_index in the spin_wheel RPC. The server
-// picks the prize and issues a unique single-use code; this file contains
-// no usable promo code.
+/* ── Spin the wheel (one spin per logged-in user) ─────────────────────── */
+// Weights are percentages of all spins and must add up to 100.
+// Free Delivery is deliberately rare: ~1 in 10 spins.
 const SPIN_SEGMENTS = [
-  { label: 'Free Delivery', color: '#171717', text: '#fff' },
-  { label: '10% OFF', color: '#e9e7e1', text: '#171717' },
-  { label: 'Better Luck Next Time', color: '#fff', text: '#777' },
-  { label: '15% OFF', color: '#d8d3c8', text: '#171717' },
-  { label: '5% OFF', color: '#f3f1ec', text: '#171717' },
+  { label: 'Free Delivery', code: 'FREEDEL', weight: 10, color: '#171717', text: '#fff' },
+  { label: '10% OFF', code: 'SPIN10', weight: 20, color: '#e9e7e1', text: '#171717' },
+  { label: 'Better Luck Next Time', code: '', weight: 35, color: '#fff', text: '#777' },
+  { label: '15% OFF', code: 'SPIN15', weight: 10, color: '#d8d3c8', text: '#171717' },
+  { label: '5% OFF', code: 'SPIN5', weight: 25, color: '#f3f1ec', text: '#171717' },
 ];
 function spinKey() { return 'ut-spin-' + (customer ? (customer.user.id || customer.user.email) : 'guest'); }
 function spinResult() { try { return JSON.parse(localStorage.getItem(spinKey())); } catch { return null; } }
-function saveSpinResult(r) {
-  localStorage.setItem(spinKey(), JSON.stringify(r));
-  if (r.code && !r.redeemed) {
-    localStorage.setItem('ut-promo', r.code);
-    localStorage.setItem('ut-promo-meta', JSON.stringify({
-      code: r.code, valid: true,
-      percent: r.percent || 0, free_shipping: r.free_shipping === true,
-    }));
-  }
-}
-let spinStateFetchedFor = null;
-async function fetchSpinState() {
-  if (!customer || spinStateFetchedFor === spinKey()) return;
-  spinStateFetchedFor = spinKey();
-  try {
-    await refreshCustomer();
-    const r = await fetch('/api/spin', {
-      method: 'POST',
-      headers: { Authorization: 'Bearer ' + customer.access_token },
-    });
-    if (!r.ok) return;
-    const data = await r.json().catch(() => null);
-    // Only adopt a stored result; a fresh spin happens via the Spin button.
-    if (data && data.already_spun) {
-      saveSpinResult({ label: data.label, code: data.code || '',
-        percent: data.percent || 0, free_shipping: data.free_shipping === true,
-        redeemed: data.redeemed === true, at: new Date().toISOString() });
-      if (page === 'account') renderAccount();
-    }
-  } catch { /* wheel still usable; server enforces one spin regardless */ }
-}
 function wheelHtml() {
   const seg = 360 / SPIN_SEGMENTS.length;
   const gradient = SPIN_SEGMENTS.map((x, i) => `${x.color} ${i * seg}deg ${(i + 1) * seg}deg`).join(',');
   const labels = SPIN_SEGMENTS.map((x, i) =>
     `<span style="color:${x.text};transform:rotate(${i * seg - 90}deg) translate(18%,-50%)">${esc(x.label)}</span>`).join('');
   const done = customer ? spinResult() : null;
-  if (customer && !done) fetchSpinState();
   return `<h2>Spin the wheel 🎡</h2>
   <p class="muted">One spin per account. Win free delivery or up to 15% off.</p>
   <div class="wheel-wrap">
@@ -1583,10 +1227,9 @@ function wheelHtml() {
 }
 function spinResultHtml(r) {
   if (!r.code) return '<p class="spin-result">Better luck next time 🍀</p>';
-  if (r.redeemed) return `<p class="spin-result">You won ${esc(r.label)} — code already used ✓</p>`;
   return `<p class="spin-result">You won ${esc(r.label)}!</p>
     <div class="spin-code">${esc(r.code)}</div>
-    <p class="muted">Your personal one-time code — already saved to your bag. It works once, then it stops.</p>
+    <p class="muted">Use this promo code at checkout — it is already saved to your bag.</p>
     <button class="secondary" onclick="copySpinCode('${esc(r.code)}')">Copy code</button>
     <button onclick="show('shop')">Shop now</button>`;
 }
@@ -1595,45 +1238,32 @@ async function copySpinCode(code) {
   catch { toast('Code: ' + code); }
 }
 let spinning = false;
-async function spinWheel() {
+function spinWheel() {
   if (!customer || spinResult() || spinning) return;
   spinning = true;
   const keyAtStart = spinKey();
   const userAtStart = customer.user.id || customer.user.email;
   const btn = $('spin-btn');
   if (btn) btn.disabled = true;
-  let data;
-  try {
-    await refreshCustomer();
-    const r = await fetch('/api/spin', {
-      method: 'POST',
-      headers: { Authorization: 'Bearer ' + customer.access_token },
-    });
-    data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(data.error || 'Could not spin right now.');
-  } catch (ex) {
-    spinning = false;
-    if (btn) btn.disabled = false;
-    toast(ex.message || 'Could not spin right now. Please try again.');
-    return;
-  }
-  const index = Math.min(Math.max(data.segment_index || 0, 0), SPIN_SEGMENTS.length - 1);
+  // Weighted pick (weights above), then rotate the wheel to that segment.
+  let roll = Math.random() * SPIN_SEGMENTS.reduce((s, x) => s + x.weight, 0);
+  let index = 0;
+  while (roll >= SPIN_SEGMENTS[index].weight) { roll -= SPIN_SEGMENTS[index].weight; index++; }
   const seg = 360 / SPIN_SEGMENTS.length;
   const jitter = (Math.random() * 2 - 1) * (seg / 2 - 8);
   const wheel = $('wheel');
   if (wheel) wheel.style.transform = `rotate(${360 * 5 - index * seg + jitter}deg)`;
+  const won = SPIN_SEGMENTS[index];
   setTimeout(() => {
     spinning = false;
-    const result = { label: data.label, code: data.code || '',
-      percent: data.percent || 0, free_shipping: data.free_shipping === true,
-      redeemed: data.redeemed === true, at: new Date().toISOString() };
+    const result = { label: won.label, code: won.code, at: new Date().toISOString() };
     localStorage.setItem(keyAtStart, JSON.stringify(result));
     if (!customer || (customer.user.id || customer.user.email) !== userAtStart) return;
-    saveSpinResult(result);
+    if (won.code) localStorage.setItem('ut-promo', won.code);
     const out = $('spin-out');
     if (out) out.innerHTML = spinResultHtml(result);
     if (btn) btn.remove();
-  }, data.already_spun ? 300 : 4700);
+  }, 4700);
 }
 
 /* ── Admin (Supabase Auth + RLS) ──────────────────────────────────────── */
